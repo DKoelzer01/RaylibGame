@@ -13,7 +13,7 @@ rest; `ui-ux.overview` is the map.
 
 Hard rules (each has its card; read the card before relying on the rule):
 1. A new or changed network message follows the complete checklist, including ParseAny, `kGuardKinds` and the
-   NetGuardCast table test; every layout change bumps `kNetProtocol` to a number reserved first. Protocol and save
+   NetGuardCast table test; every layout change adds a `src/engine/protocol/<issue>-<slug>.txt` file. Protocol and save
    changes are manual edits, never code_worker jobs.
    (`ui-ux.recipe-add-a-netmsg`, `ui-ux.invariant-protocol-bump-reservation`, `ui-ux.net-protocol`)
 2. NetRead range checks must grow with what senders write: a stale maximum drops valid messages silently (#1365, and

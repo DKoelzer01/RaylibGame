@@ -1,5 +1,5 @@
 # Weekly promotion of staging into develop (#3747): every Friday 17:00 UTC, open the staging -> develop PR
-# once and enable auto-merge. Never pushes to develop directly: only the PR route, so develop's required
+# once. A person merges it: a merge to develop needs the user's yes each time. Never pushes to develop directly: only the PR route, so develop's required
 # checks that only the self-hosted runner can run (selfhosted.yml) run on the PR. Needs the repository
 # secret PROMOTE_TOKEN (a PAT or GitHub App token; NOT GITHUB_TOKEN: a PR opened with GITHUB_TOKEN triggers
 # no workflows, so the required checks would never run). User decision 2026-12-11.
@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: "0 17 * * 5" # Fridays 17:00 UTC; the schedule reads the default branch's copy of this file
   workflow_dispatch:
+    inputs:
+      override_hold:
+        description: "Override the user hold (hold=true in the decide step) for this manual run only"
+        type: boolean
+        default: false
 permissions:
   contents: read
   pull-requests: write
@@ -23,8 +28,18 @@ jobs:
       - name: Decide whether to promote
         id: decide
         env:
+          # User hold: staging is not promoted until S0 is the default and one full
+          # regression has passed ("Weekly promotion waits for S0" in docs/notes/decisions.md).
+          # Set to "false" to lift the hold; override_hold only overrides it for one manual run.
+          HOLD: "true"
+          OVERRIDE_HOLD: ${{ inputs.override_hold }}
           GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
         run: |
+          if [ "${HOLD}" = "true" ] && [ "${OVERRIDE_HOLD}" != "true" ]; then
+            echo "skip: on hold by the user"
+            echo "promote=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "${GH_TOKEN}" ]; then
             echo "::error::PROMOTE_TOKEN is empty: set the repository secret PROMOTE_TOKEN to a PAT or GitHub App token (GITHUB_TOKEN opens PRs that trigger no workflows, so no required checks would run)."
             exit 1
@@ -41,7 +56,7 @@ jobs:
             exit 0
           fi
           echo "promote=true" >> "$GITHUB_OUTPUT"
-      - name: Open the promotion PR and enable auto-merge
+      - name: Open the promotion PR (a person merges it)
         if: steps.decide.outputs.promote == 'true'
         env:
           GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
@@ -49,8 +64,7 @@ jobs:
           body="Weekly promotion of staging into develop (user decision 2026-12-11, #3747).
           Opened automatically by .github/workflows/promote.yml every Friday 17:00 UTC, or on workflow_dispatch.
           develop's required checks that only the self-hosted runner can run (selfhosted.yml) run on this PR.
-          Auto-merge is enabled: the PR merges once the required checks pass."
-          url=$(gh pr create --base develop --head staging \
+          A person merges this PR: a merge to develop needs the user's yes each time."
+          gh pr create --base develop --head staging \
             --title "Promote staging into develop ($(date -u +%F))" \
-            --body "${body}")
-          gh pr merge --auto --merge "${url}"
+            --body "${body}"

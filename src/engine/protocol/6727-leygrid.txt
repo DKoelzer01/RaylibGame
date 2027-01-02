@@ -1,0 +1,1 @@
+NetMsg::LeyGrid = 107 (#6727): server to client, a body's ley grid strength in permille (0-1000) and its anchor count (MsgLeyGrid: body id u64, permille u32, anchorCount u32). NetRead rejects permille > 1000; the kind is host-to-client only (LimitOf default {0,0}, so a client-sent one is dropped).

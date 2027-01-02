@@ -72,4 +72,8 @@ TEST(JobSystemShutdown, RunningJobCallingWorldJobsDoesNotCreateAPool) {
     EXPECT_EQ(partsRun.load(), 4u * g.n);
     EXPECT_TRUE(WorldJobs_Closed());       // no pool exists after the shutdown
 }
+TEST(JobSystemTag, SectionMeshName) {
+    EXPECT_STREQ(JobTagName(JobTag::SectionMesh), "section-mesh");
+    EXPECT_LT((int)JobTag::SectionMesh, (int)JobTag::Count);
+}
 #endif // RAYLIBGAME_UNIT_TESTS

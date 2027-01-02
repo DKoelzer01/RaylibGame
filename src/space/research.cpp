@@ -158,6 +158,7 @@ std::string ResearchState::Text() const {
         if (gMilestoneSaveFields) s += gMilestoneSaveFields(tier, line);
         s += "\n";
     }
+    for (const auto& [id, n] : killCounts) if (n > 0) s += "killcount " + id + " " + std::to_string(n) + "\n"; // (#3770)
     if (ladderMigrated) s += "ladder_migrated\n"; // (#1272)
     return s;
 }
@@ -173,6 +174,7 @@ bool ResearchState::FromText(const std::string& text) {
         else if (key == "queue") { for (std::string w; ls >> w;) queue.push_back(w); any = true; }
         else if (key == "progress") { std::string id; int u = 0; if (ls >> id >> u && u > 0) { progress[id] = u; any = true; } }
         else if (key == "boosted") { std::string id; int u = 0; if (ls >> id >> u && u > 0) { boosted[id] = u; any = true; } }
+        else if (key == "killcount") { std::string id; int n = 0; if (ls >> id >> n && n > 0) { killCounts[id] = n; any = true; } } // (#3770)
         else if (key == "insight") { ls >> insight; any = true; }
         else if (key == "milestone") { // (#1271) (#3770)
             int t = 0, l = 0;
@@ -233,6 +235,7 @@ void Research_Merge(const ResearchState& from, ResearchState& into) {
     for (auto it = into.progress.begin(); it != into.progress.end();) it = into.done.count(it->first) ? into.progress.erase(it) : std::next(it);
     into.queue.erase(std::remove_if(into.queue.begin(), into.queue.end(), [&](const std::string& q) { return into.done.count(q) > 0; }), into.queue.end());
     for (const auto& [id, units] : from.boosted) { int& u = into.boosted[id]; u = std::max(u, units); } // (#3666)
+    for (const auto& [id, n] : from.killCounts) { int& u = into.killCounts[id]; u = std::max(u, n); } // (#3770) max, not sum
     for (auto it = into.boosted.begin(); it != into.boosted.end();) it = into.done.count(it->first) ? into.boosted.erase(it) : std::next(it);
     into.insight = std::max(into.insight, from.insight);
 }
@@ -331,6 +334,7 @@ void Research_SetTeamText(int team, const std::string& text) { teams[team].FromT
 // ---- Unit tests (#1030): the node table, the state's save lines, sight and the join rule ----
 #include <gtest/gtest.h>
 #include "researchgate.h"
+#include "tome.h"
 
 TEST(Research, TheShippedTableLoadsAndValidates) {
     ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
@@ -341,6 +345,31 @@ TEST(Research, TheShippedTableLoadsAndValidates) {
         for (const ResearchNode& n : Research_Nodes()) core += n.tier == t && n.core;
         EXPECT_GT(core, 0) << "tier " << t << " has core nodes (its milestone needs them)";
     }
+}
+
+TEST(Research, MagitechMachinesNeedBothRoutes) {
+    ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
+    auto hasNeed = [](const ResearchNode* n, const std::string& id) {
+        if (!n) return false;
+        for (const std::string& d : n->needs) if (d == id) return true;
+        return false;
+    };
+    const ResearchNode* dynamo = Research_Find("mana_dynamo");
+    EXPECT_TRUE(hasNeed(dynamo, "resonance_tuning")) << "mana_dynamo keeps its magic prerequisite";
+    EXPECT_TRUE(hasNeed(dynamo, "lv_power")) << "mana_dynamo also needs the LV tech route";
+    const ResearchNode* alchemy = Research_Find("alchemy");
+    EXPECT_TRUE(hasNeed(alchemy, "mana_dynamo")) << "alchemy keeps its magic prerequisite";
+    EXPECT_TRUE(hasNeed(alchemy, "mv_power")) << "alchemy (mana mixer, infusion coil) also needs the MV tech route";
+    const ResearchNode* chamber = Research_Find("transmutation_chamber");
+    EXPECT_TRUE(hasNeed(chamber, "alchemy")) << "transmutation_chamber keeps its magic prerequisite";
+    EXPECT_TRUE(hasNeed(chamber, "mv_power")) << "transmutation_chamber (LV and MV) also needs the MV tech route";
+    EXPECT_EQ(Research_Validate(), "") << "the new prerequisites create no cycle or later-tier need";
+    ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt and tome.txt";
+    const TomePage* distillery = Tome_Find("distillery");
+    ASSERT_NE(distillery, nullptr);
+    bool hasLv = false;
+    for (const std::string& r : distillery->research) if (r == "lv_power") hasLv = true;
+    EXPECT_TRUE(hasLv) << "the distillery page needs the LV tech route";
 }
 
 TEST(Research, ValidationCatchesBadTables) {
@@ -394,6 +423,19 @@ TEST(Research, MilestoneIdsRoundTripAndOldSavesLoad) {
     ResearchState junk; ASSERT_TRUE(junk.FromText("milestone 3 1 T3-XXX-9 xyz\n")); EXPECT_EQ(junk.milestoneDone, (std::set<std::pair<int, int>>{ { 3, 1 } })) << "an unparseable id leaves the fields";
     Research_Reset(); Research_SetTeamText(6, text); EXPECT_EQ(Research_TeamText(6), text);
     ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3770) Credited kills save as killcount lines and merge by max; old saves without them load unchanged.
+TEST(Research, KillCountsRoundTripAndMerge) {
+    ResearchState s; s.killCounts = { { "tunnel_lurker", 2 }, { "any", 3 } };
+    ResearchState back; ASSERT_TRUE(back.FromText(s.Text()));
+    EXPECT_EQ(back.killCounts, s.killCounts);
+    ResearchState old; ASSERT_TRUE(old.FromText("milestone 3 0\n")); EXPECT_TRUE(old.killCounts.empty()) << "an old save has no killCounts";
+    ResearchState into; into.killCounts = { { "any", 2 } };
+    ResearchState from; from.killCounts = { { "any", 5 }, { "thornback", 1 } };
+    Research_Merge(from, into);
+    EXPECT_EQ(into.killCounts["any"], 5);
+    EXPECT_EQ(into.killCounts["thornback"], 1);
 }
 
 TEST(Research, StartSightAndTheJoinRule) {

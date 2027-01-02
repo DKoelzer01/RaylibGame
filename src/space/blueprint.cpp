@@ -10,6 +10,7 @@
 #include "worldtypes.h"
 #include "playerrecord.h" // (#1886) the local player's team
 #include "researchtab.h"
+#include "alchemy.h" // (#3682)
 
 #include <raylib.h>
 #include <raymath.h>
@@ -239,6 +240,11 @@ int Blueprint_Place(Planetoid& body, Plot& plot, const Blueprint& bp, Int3 o, bo
     return placed;
 }
 
+bool Blueprint_Fits(const Plot& plot, const Blueprint& bp, Int3 o) {
+    for (const Part& p : bp.parts) if (plot.canPlace(At(p, o))) return true;
+    return false;
+}
+
 int Blueprint_GhostCount() { return (int)ghosts.size(); }
 int Blueprint_GhostsOn(const Plot& plot, const Blueprint& bp, Int3 o) {
     int n = 0;
@@ -266,6 +272,12 @@ int Blueprint_UpdateGhosts(Planetoid* body, Vector3 feetLocal, double now) {
         if (Vector3Distance(at, feetLocal) > kGhostReach * body->scale) continue;
         if (!terrainTool.creative && inventory.count(PartItem(g.part)) < PartCostCount(g.part.type)) continue; // not yet
         const Part part = g.part;
+        if (const std::string mix = Alchemy_PlaceRefusal(body->id, *plot, part); !mix.empty()) { // (#3682) dropped, said once: never retried
+            GameUI_Toast(mix.c_str());
+            Audio_Play(Sfx::Error, 0.5f);
+            ghosts.erase(ghosts.begin() + (long)i);
+            return 0;
+        }
         if (!BuildTool_Place(*body, *plot, part, true)) continue;
         ghosts.erase(ghosts.begin() + (long)i);
         nextGhostBuild = now + kGhostEvery;
@@ -323,7 +335,7 @@ bool Blueprint_Keys(Planetoid* body, Plot* lookingAt) {
             Blueprint_AddToTeam(team, Blueprint_Text(*lookingAt, name));
             Blueprint_Reload();
             GameUI_Toast(TextFormat("Saved %s, and to your team's blueprints (N to place it)", path.c_str()));
-            Audio_Play(Sfx::Build, 0.4f, 1.6f);
+            Audio_Play(Sfx::BlueprintSave, 0.4f, 1.6f);
         }
         return true;
     }
@@ -347,10 +359,17 @@ void Blueprint_DrawGhost(Planetoid& body, const Plot& frame, Int3 origin, bool o
         for (const auto& c : fp) {
             // Edges of the cell (12 lines).
             Vector3 v[8];
-            for (int i = 0; i < 8; ++i)
-                v[i] = { (c.first.x + (i & 1)) * kCellSize, (c.first.y + ((i >> 1) & 1)) * kCellSize, (c.first.z + ((i >> 2) & 1)) * kCellSize };
+            for (int i = 0; i < 8; ++i) {
+                // (#1017) 2 cm off the cell's faces, as the one-part preview (#199): a blueprint that can't go there lies on the
+                // blocks that take its cells, and lines in their faces would not show.
+                auto edge = [](int cell, int hi) { return (cell + hi) * kCellSize + (hi ? 0.02f : -0.02f); };
+                v[i] = { edge(c.first.x, i & 1), edge(c.first.y, (i >> 1) & 1), edge(c.first.z, (i >> 2) & 1) };
+            }
             const int e[12][2] = { { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
             for (auto& ed : e) DrawLine3D(v[ed[0]], v[ed[1]], col);
+            if (ok) continue; // (#1017) can't place: each face also gets its diagonals, a cue apart from the colour
+            const int x[12][2] = { { 0, 3 }, { 1, 2 }, { 4, 7 }, { 5, 6 }, { 0, 5 }, { 1, 4 }, { 2, 7 }, { 3, 6 }, { 0, 6 }, { 2, 4 }, { 1, 7 }, { 3, 5 } };
+            for (auto& d : x) DrawLine3D(v[d[0]], v[d[1]], col);
         }
     }
 }

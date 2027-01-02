@@ -64,6 +64,7 @@ struct SpBuilt {
     std::vector<std::pair<std::string, int>> guards; // (species, count)
     std::string story;                               // slots resolved
     int floorMat = -1;                               // (#3979) ground-floor BuildMaterial, set by the shells; -1: none
+    std::string culture, sizeClass;                  // (#3979) set by StructPlan_BuildV2: picks the foundation rule
     int repaired = 0;                                // parts removed by support repair (V3)
     std::vector<SpDoor> doors;     // shell: door/gate gaps (room index, bu coords)
     std::vector<SpLadder> ladders; // shell: ladder columns (cells)
@@ -72,6 +73,7 @@ struct SpBuilt {
 
 struct SiteBrief {
     std::string kind, culture, era, purpose, builder, age, biome, building, size;
+    std::string roof, windows, decor;
     int partBudget = 0;
     int storeys = 1;
     float wear = 0.f;
@@ -109,9 +111,12 @@ SpMass StructPlan_Mass(const StructPlan& p, unsigned seed);
 SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned seed);
 int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, std::vector<SpDoor>& doors, std::vector<SpIssue>& issues); // returns repairs made
 // C18-C20 structplan_shell.cpp (#3244 E7): the v2 shell builder.
-bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayout& L, const std::vector<SpDoor>& doors, SpBuilt& out);
+bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayout& L, const std::vector<SpDoor>& doors, SpBuilt& out, const SiteBrief* brief = nullptr);
 // (#3244 E15) The whole v2 chain from a brief: rule text -> parse -> massing -> layout -> doors -> shell with roofs.
 bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std::vector<SpIssue>& issues);
+// (#3728) Diagnostic only: indices into built.parts with no support, per resources/data/support.txt
+// (load it first with Support_LoadTable). Ground is the lowest footprint cell of the building.
+std::vector<int> StructPlan_UnsupportedParts(const SpBuilt& built);
 
 // Building generator styles (#3244 E2 C4-C6); loaded by structstyle.cpp.
 struct SpPalette { std::string plinth, wall, trim, floor, roof, glass, accent; }; // build-material item names

@@ -17,9 +17,9 @@ status: reviewed
 
 **Order inside `Combat_DamageFor`:**
 1. Nothing happens if the target is dead, invulnerable or `amount <= 0`.
-2. Dodge (`Combat4_On`): during dodge invulnerability a hit with `kind != Other` passes.
-3. Parry (`Combat4_On`): `parryable`, not `Other`, facing the source, parry window overlapping `[t - hitWindow, t]`: stopped whole, no stamina; one per tap.
-4. Block: facing and blocking, the shield's share comes off both components and knockback is x0.4; 1.5 stamina per point stopped (scaled by armour load and skills). Too little stamina: guard breaks, hit lands whole.
+2. Dodge (`Combat4_On`): during dodge invulnerability a hit with `kind != Other` passes. A hit the host held for a parry (#3685) is judged later: invulnerable at the strike or at the judging time passes, after the parry check.
+3. Parry (`Combat4_On`): `parryable`, not `Other`, facing the source, parry window overlapping `[t - hitWindow, t]` (`t` is now; for a held hit, the judging time, strike + the round trip capped at 150 ms): stopped whole, no stamina; one per tap.
+4. Block: facing and blocking, the shield's share comes off both components and knockback is x0.4; 1.5 stamina per point stopped (scaled by armour load and skills). Too little stamina: guard breaks, hit lands whole. A held hit also takes a block that was up, facing it, at the strike (`Combat_DefenceNow`); stamina is checked and charged at the judging time.
 5. `Combat1_On`: Energy x2 in water, `Damage_ApplyEvent`, then `Status_Apply(Status_FromHit(..))`.
 6. `Combat3_On`: poise damage (`e.poise`, else total amount x 2.5; a block reduces it).
 7. Health drops; `killed` at 0 (`Survival_Update` handles the death).
@@ -33,6 +33,6 @@ status: reviewed
 
 **Crits (#3356)** come from `crit_chance` / `crit_dmg` affixes, a 5 % knife base (`kKnifeBaseCrit`) and skill stats (`SkillPlay_CritStatsOf`); a keystone can also force a back-hit crit (`SkillPlay_ApplyKeystoneHit`). They are rolled where the event is built, not in `Combat_DamageFor`: melee.cpp `Weapon_HitEvent` (host), animals.cpp `MeleeFrame` (local), ranged.cpp `ShotDamage`. A crit multiplies both components by 1.5 + bonus. A joined client's prediction never rolls (`Crit_RollAuthoritative`). Tests seed with `Crit_Seed`.
 
-**Death.** `Combat_OnDeathFor`: peaceful, tools wear a tenth; easy and normal also lose a tenth of each resource stack; hard (or the death_drops grave setting) makes a grave. Others may loot it after 15 min, never inside the owner team's claim.
+**Death.** `Combat_OnDeathFor`: peaceful, tools wear a tenth; easy and normal also lose a tenth of the total carried of each resource kind (inventory plus every held pack), rounded down to whole units; hard (or the death_drops grave setting) makes a grave. Others may loot it after 15 min, never inside the owner team's claim.
 
 **Tests:** scenarios `combat/damage-types`, `combat/poise`, `combat/parry-dodge`; unit suites `Damage`, `Poise`, `Combat`. Switches: `RAYLIBGAME_COMBAT1/3/4=0`. Adding a `DamageEvent` field: check `lighting.contract-multiplayer`.

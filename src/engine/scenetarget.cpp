@@ -8,6 +8,7 @@
 #include "envflag.h"
 #include "taa.h"
 #include "scene.h" // HotShader (the TAA resolve shader reloads from resources/post)
+#include "shadercheck.h"
 #include <raymath.h> // MatrixToFloatV
 
 #include "external/glad.h"
@@ -37,6 +38,7 @@ namespace {
         float sunView[3] = { 0.0f, 1.0f, 0.0f };  // toward the sun, view space
         float contactStrength = 0.0f;             // 0: none this frame (night, overcast, no shadows)
         bool ssao = true;                         // #933 layer 3: RAYLIBGAME_SSAO=0 off
+        bool wantSsao = true, wantContact = true, wantBloom = true; // (#5604) the settings; the env switches win
         float ssaoStrength = 1.0f, ssaoRadius = 1.0f; // RAYLIBGAME_SSAO_STRENGTH, RAYLIBGAME_SSAO_RADIUS (m)
         float groundStrength = 0.75f; // #137: the SSAO pass's grounding term, RAYLIBGAME_GROUNDING_STRENGTH (0: off)
         // Hi-Z (#134): a min-depth pyramid (reverse-Z: min = farthest) of the resolved depth, built at the end of each frame
@@ -57,6 +59,8 @@ namespace {
         float brightnessEV = getenv("RAYLIBGAME_BRIGHTNESS") ? std::clamp((float)atof(getenv("RAYLIBGAME_BRIGHTNESS")), -1.0f, 1.0f) : 0.0f; // (#1166) Settings > Brightness (stops); RAYLIBGAME_BRIGHTNESS for captures
         GLuint expProg = 0, expBuf = 0;         // the exposure (and the measured luminance) in a 2-float SSBO
         GLint locTonemap = -1, locKnee = -1, locDt = -1, locKey = -1, locEMin = -1, locEMax = -1, locTau = -1;
+        GLuint gradeTex = 0; bool gradeOn = false; GLint locGradeLut = -1, locGradeOn = -1; // (#3712) grading LUT on GL_TEXTURE3, off (unset) by default
+        GLint locDither = -1, locUpDither = -1;  // (#4849) ditherOn in the composite and in the upscale pass
         // Bloom (#140): a dual-filter (Kawase) chain on the linear scene, kBloomLevels from half size, mixed into the
         // composite before exposure and tonemapping (energy-conserving: lerp toward the blur by bloomStrength, no threshold).
         bool bloom = true;
@@ -88,7 +92,7 @@ namespace {
         bool taaHistoryValid = false;             // this frame's reprojection matches a previous frame
         Taa::Stored taaPrev;                      // last frame's camera, body-local
         Matrix taaReproj{};                       // this frame's clip -> previous frame's clip (valid when taaHistoryValid)
-        // (#3430, #1924 B2) The resolve: Anti-aliasing mode TAA. Two history textures at the scene's size (the last resolve and the
+        // (#3430, #1924 B2) The resolve: Anti-aliasing mode TAA. Two history textures at the output size (#4268 B4) (the last resolve and the
         // one being written); the resolve pass (resources/post/taa.fs) runs after the composite and its result is what the window
         // (or the upscale pass) shows. Nothing here is created or touched with the mode off.
         bool taaMode = false;                     // --aa taa / Settings: jitter, resolve, no MSAA
@@ -96,9 +100,12 @@ namespace {
         int taaRead = 0;                          // which one holds the last resolve
         bool taaHistTexValid = false;             // taaTex[taaRead] has been written since the target was created
         bool taaResolved = false;                 // the last frame ran the resolve
+        int taaHistW = 0, taaHistH = 0; // (#4268 B4)
+        GLuint taaDepthTex = 0;                   // (#4829) the last resolve's depth, render size (made with the history)
+        float taaDepthJitter[2] = { 0.0f, 0.0f }; // the jitter it was drawn with
     } S;
     HotShader taaShader{ "resources/post/taa.vs", "resources/post/taa.fs" }; // hot-reloaded like the world shaders
-    constexpr GLuint kExposureBinding = 5;
+    constexpr GLuint kExposureBinding = 5; // SSBO binding, left bound after the frame (#3043; no other user today)
 
     // A fullscreen triangle sampling the resolved scene. Drawing (not blitting) to the window works whatever
     // its format and sample count: a multisampled blit needs identical formats and sample counts on both
@@ -136,9 +143,13 @@ void main() {
 in vec2 uv;
 uniform sampler2D src;
 uniform int bicubic;
+uniform int ditherOn; // (#4849) 1: src has more than 8 bits (the TAA history), so this write dithers
 out vec4 color;
+vec3 dither() { // (#4849) static interleaved gradient noise, +/-0.5 of an 8-bit step
+    return vec3(ditherOn == 1 ? (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0 : 0.0);
+}
 void main() {
-    if (bicubic == 0) { color = vec4(texture(src, uv).rgb, 1.0); return; }
+    if (bicubic == 0) { color = vec4(texture(src, uv).rgb + dither(), 1.0); return; }
     vec2 sz = vec2(textureSize(src, 0));
     vec2 pos = uv * sz;
     vec2 c = floor(pos - 0.5) + 0.5;
@@ -155,7 +166,7 @@ void main() {
            + texture(src, vec2(t3.x, t12.y)).rgb * (w3.x * w12.y)
            + texture(src, vec2(t12.x, t3.y)).rgb * (w12.x * w3.y);
     float wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-    color = vec4(max(r / wsum, 0.0), 1.0);
+    color = vec4(max(r / wsum, 0.0) + dither(), 1.0);
 }
 )";
     // HDR composite (#131). The world shaders still write display-encoded colour (pow 1/2.2, and the atmosphere, sky,
@@ -188,12 +199,15 @@ in vec2 uv;
 uniform sampler2D scene;
 uniform int tonemap;
 uniform float knee;
+uniform sampler2D gradeLut; // (#3712) 1024x32 grading LUT, GL_TEXTURE3
+uniform int gradeOn;        // (#3712) 1: apply gradeLut after the tonemap
 uniform float brightnessEV; // (#1166) Settings > Brightness: an exposure offset in stops (0: as tuned)
 uniform int nanDebug; // RAYLIBGAME_NAN_CHECK=1: non-finite pixels in magenta (#402)
 uniform int coverageOn; // (#2581) 1: the scene's alpha is the translucent coverage (SceneTarget_ClearCoverage this frame)
 uniform sampler2D bloomTex; // #140: the blur chain's top level (linear), 0 strength = none
 uniform float bloomStrength;
 uniform float bloomLevels;
+uniform int ditherOn; // (#4849) 0 when TAA follows: the upscale pass dithers then
 layout(std430, binding = 5) readonly buffer Exposure { float exposure; float lum; float bad; };
 out vec4 color;
 vec3 kneeCurve(vec3 x) { // identity up to the knee, then an exponential shoulder towards 1 (slope 1 at the knee)
@@ -354,6 +368,9 @@ void main() {
     lin = lin * (exposure > 0.0 ? exposure : 1.0) * exp2(brightnessEV); // (#1166) the player's brightness
     vec3 t = tonemap == 1 ? khronosNeutral(lin) : tonemap == 2 ? agxApprox(lin) : tonemap == 4 ? aces(lin) : tonemap == 5 ? min(lin, vec3(1.0)) : kneeCurve(lin); // (#3712) 0 knee, 1 Khronos neutral, 2 AgX approx, 4 ACES, 5 clip
     color = vec4(pow(t, vec3(1.0 / 2.2)), 1.0);
+    if (gradeOn == 1) { vec3 gc = clamp(color.rgb, 0.0, 1.0); float fb = gc.b * 31.0; int b0 = int(floor(fb)); int b1 = min(b0 + 1, 31); float u = (float(b0) * 32.0 + gc.r * 31.0 + 0.5) / 1024.0; float v = (gc.g * 31.0 + 0.5) / 32.0; color.rgb = mix(texture(gradeLut, vec2(u, v)).rgb, texture(gradeLut, vec2((float(b1) * 32.0 + gc.r * 31.0 + 0.5) / 1024.0, v)).rgb, fb - float(b0)); } // (#3712) trilinear: LINEAR inside a blue slice, mixed across adjacent slices
+    // (#4849) Static (no time term: captures repeat) interleaved gradient noise, +/-0.5 of an 8-bit step, against banding.
+    if (ditherOn == 1) color.rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
 }
 )";
     // Bloom blur passes (#140): the dual filter's downsample (centre x4 + four diagonal taps; the first level also decodes
@@ -466,8 +483,10 @@ void main() {
             if (S.taaTex[i]) glDeleteTextures(1, &S.taaTex[i]);
             S.taaFbo[i] = S.taaTex[i] = 0;
         }
+        if (S.taaDepthTex) glDeleteTextures(1, &S.taaDepthTex);
+        S.taaDepthTex = 0;
         S.taaHistTexValid = false; S.taaRead = 0;
-        S.fbo = S.color = S.depth = S.resolveFbo = S.resolveTex = S.depthFbo = S.depthTex = S.hizTex = 0; S.hizValid = false;
+        S.fbo = S.color =S.depth = S.resolveFbo = S.resolveTex = S.depthFbo = S.depthTex = S.hizTex = 0; S.hizValid = false;
         S.w = S.h = 0;
         for (int i = 0; i < State::kBloomLevels; ++i) {
             if (S.bloomFbo[i]) glDeleteFramebuffers(1, &S.bloomFbo[i]);
@@ -500,15 +519,22 @@ void main() {
         return true;
     }
 
-    // (#3430) The two TAA history textures at the scene's size (made with the target, released with it: no allocation in a still
+    // (#3430) The two TAA history textures at the output size (#4268 B4) (made with the target, released with it: no allocation in a still
     // frame). R11F_G11F_B10F: float, no alpha, 4 bytes a pixel; an RGBA8 history would band as it accumulates.
     bool EnsureTaaHistory() {
-        if (S.taaFbo[0] && S.taaFbo[1]) return true;
+        int hw = 0, hh = 0;
+        TaaHistorySize(S.w, S.h, S.outW, S.outH, hw, hh); // (#4268 B4)
+        if (S.taaFbo[0] && S.taaFbo[1] && S.taaHistW == hw && S.taaHistH == hh) return true;
+        for (int i = 0; i < 2; ++i) { // (#4268 B4) a size change re-creates
+            if (S.taaFbo[i]) glDeleteFramebuffers(1, &S.taaFbo[i]);
+            if (S.taaTex[i]) glDeleteTextures(1, &S.taaTex[i]);
+            S.taaFbo[i] = S.taaTex[i] = 0;
+        }
         for (int i = 0; i < 2; ++i) {
             glGenTextures(1, &S.taaTex[i]);
             glBindTexture(GL_TEXTURE_2D, S.taaTex[i]);
             GpuMemTag gm_("scene target"); // VRAM accounting (#302)
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_R11F_G11F_B10F, S.w, S.h, 0, GL_RGB, GL_FLOAT, nullptr);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R11F_G11F_B10F, hw, hh, 0, GL_RGB, GL_FLOAT, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -520,7 +546,18 @@ void main() {
         }
         const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE; // (the second one; the formats are the same)
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        S.taaHistTexValid = false; S.taaRead = 0;
+        S.taaHistTexValid = false; S.taaRead = 0; S.taaHistW = hw; S.taaHistH = hh;
+        if (ok) { // (#4829) last frame's depth: depthTex's format, at the render size (it changes only with the target)
+            if (S.taaDepthTex) glDeleteTextures(1, &S.taaDepthTex);
+            glGenTextures(1, &S.taaDepthTex);
+            glBindTexture(GL_TEXTURE_2D, S.taaDepthTex);
+            GpuMemTag gm_("scene target");
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH32F_STENCIL8, S.w, S.h, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
         if (!ok) {
             for (int i = 0; i < 2; ++i) { glDeleteFramebuffers(1, &S.taaFbo[i]); glDeleteTextures(1, &S.taaTex[i]); S.taaFbo[i] = S.taaTex[i] = 0; }
             LOG_WARN("SceneTarget", "TAA history target incomplete: no TAA\n");
@@ -696,6 +733,59 @@ void main() {
         h = sc >= 1.0f ? oh : std::max(1, (int)lroundf(oh * sc));
     }
 
+    // (#3712) Colour-grading LUT: a 32x32x32 strip as a 1024x32 RGBA8 PNG; red along x inside a tile, green along y, blue by tile.
+    constexpr int kGradeLutSide = 32;
+    constexpr int kGradeLutWidth = kGradeLutSide * kGradeLutSide; // 1024
+    constexpr int kGradeLutHeight = kGradeLutSide; // 32
+    bool GradeLutSizeOk(int w, int h) { return w == kGradeLutWidth && h == kGradeLutHeight; }
+    // Fills px with the identity strip: kGradeLutWidth*kGradeLutHeight*4 bytes, RGBA, alpha 255; index i maps to (i*255+15)/31.
+    void MakeGradeLutIdentity(std::vector<unsigned char>& px) {
+        px.assign((size_t)kGradeLutWidth * kGradeLutHeight * 4, 0);
+        for (int b = 0; b < kGradeLutSide; ++b)
+            for (int g = 0; g < kGradeLutSide; ++g)
+                for (int r = 0; r < kGradeLutSide; ++r) {
+                    unsigned char* p = &px[((size_t)g * kGradeLutWidth + b * kGradeLutSide + r) * 4];
+                    p[0] = (unsigned char)((r * 255 + 15) / 31);
+                    p[1] = (unsigned char)((g * 255 + 15) / 31);
+                    p[2] = (unsigned char)((b * 255 + 15) / 31);
+                    p[3] = 255;
+                }
+    }
+
+    // (#3712) Writes the identity grading strip (1024x32 RGBA8 PNG) so a grading tool can start from it.
+    bool WriteGradeLutIdentity(const char* path) {
+        std::vector<unsigned char> px;
+        MakeGradeLutIdentity(px);
+        Image img{ px.data(), kGradeLutWidth, kGradeLutHeight, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+        return ExportImage(img, path);
+    }
+    // (#3712) Converts a loaded grading strip to RGBA8 for the GL_RGBA/GL_UNSIGNED_BYTE upload below; LoadImage keeps
+    // the PNG's channel count (3-channel RGB, grayscale), so without this the upload reads past the buffer. GL-free.
+    void PrepareGradeLutForUpload(Image& img) {
+        ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    }
+    // (#3712) Loads a 1024x32 grading strip into gradeTex (main thread only); a missing or wrong-size file warns once and is ignored.
+    void LoadGradeLut(const char* path) {
+        Image img = LoadImage(path);
+        if (!img.data || !GradeLutSizeOk(img.width, img.height)) {
+            LOG_WARN("SceneTarget", "grading LUT %s: missing or not 1024x32, ignored\n", path);
+            if (img.data) UnloadImage(img);
+            return;
+        }
+        PrepareGradeLutForUpload(img);
+        glGenTextures(1, &S.gradeTex);
+        glBindTexture(GL_TEXTURE_2D, S.gradeTex);
+        GpuMemTag gmGrade_("grading LUT"); // VRAM accounting (#302)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.data);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        UnloadImage(img);
+        S.gradeOn = true;
+    }
+
     // (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers; unknown text (including "knee", nullptr) gives 0.
     int TonemapModeFromName(const char* name) {
         if (!name) return 0;
@@ -710,12 +800,32 @@ void main() {
     unsigned LinkRaster(const char* vsSrc, const char* fsSrc) {
         const StartPhases::Timed timed("shaders-raster-cold", "raster compiles");
         const unsigned v = rlCompileShader(vsSrc, RL_VERTEX_SHADER), f = rlCompileShader(fsSrc, RL_FRAGMENT_SHADER);
-        return (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        const unsigned p = (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        glDeleteShader(v); glDeleteShader(f); // (#3043) raylib leaves them; each goes with its program
+        return p;
+    }
+
+    unsigned LinkCompute(const char* src) {
+        const unsigned cs = rlCompileShader(src, RL_COMPUTE_SHADER);
+        const unsigned p = cs ? rlLoadComputeShaderProgram(cs) : 0;
+        glDeleteShader(cs); // (#3043)
+        return p;
+    }
+
+    void LinkBloom() {
+        if (!S.bloom || S.downProg) return;
+        S.downProg = LinkRaster(kVs, kFsDown);
+        S.upProg = LinkRaster(kVs, kFsUp);
+        if (!S.downProg || !S.upProg) { LOG_WARN("SceneTarget", "bloom shaders failed: no bloom\n"); S.bloom = false; }
     }
 
     bool Init() {
         if (S.tried) return S.ok;
+        const double t0 = GetTime(); // (#2720) first-draw init timing, printed once on the success path
         S.tried = true;
+        if (const char* gradeId = getenv("RAYLIBGAME_GRADE_LUT_IDENTITY")) { // (#3712) write the identity strip at startup
+            if (!WriteGradeLutIdentity(gradeId)) LOG_WARN("SceneTarget", "could not write identity grading LUT %s\n", gradeId);
+        }
         const char* env = getenv("RAYLIBGAME_REVZ");
         if (env && env[0] == '0') { LOG_INFO("SceneTarget", "off (RAYLIBGAME_REVZ=0)\n"); return false; }
         if (rlGetVersion() != RL_OPENGL_43 || !ClipControlSupported()) { LOG_INFO("SceneTarget", "no clip control: reverse-Z off\n"); return false; }
@@ -727,8 +837,8 @@ void main() {
         auto envF = [](const char* n, float d) { const char* v = getenv(n); return v && v[0] ? (float)atof(v) : d; };
         S.hdr = EnvFlagOr("RAYLIBGAME_HDR", true); // #3042: "0", "false" or "off" also turn it off
         S.hiz = EnvFlagOr("RAYLIBGAME_HIZ", true); // #134; #3042: "0", "false" or "off" also turn it off
-        S.contact = EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", true); // #137; #3042: "0", "false" or "off" also turn it off
-        S.ssao = EnvFlagOr("RAYLIBGAME_SSAO", true); // #933; #3042: "0", "false" or "off" also turn it off
+        S.contact = EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", S.wantContact); // #137; #3042: "0", "false" or "off" also turn it off
+        S.ssao = EnvFlagOr("RAYLIBGAME_SSAO", S.wantSsao); // #933; #3042: "0", "false" or "off" also turn it off
         S.ssaoStrength = envF("RAYLIBGAME_SSAO_STRENGTH", S.ssaoStrength); S.ssaoRadius = envF("RAYLIBGAME_SSAO_RADIUS", S.ssaoRadius);
         S.groundStrength = std::clamp(envF("RAYLIBGAME_GROUNDING_STRENGTH", S.groundStrength), 0.0f, 1.0f); // #137
         if (const char* t = getenv("RAYLIBGAME_TONEMAP")) S.tonemap = TonemapModeFromName(t);
@@ -739,31 +849,29 @@ void main() {
         S.knee = std::clamp(envF("RAYLIBGAME_TONEMAP_KNEE", S.knee), 0.1f, 0.99f);
         if (S.hdr) {
             S.prog = LinkRaster(kVs, kFsHdr);
-            const unsigned cs = rlCompileShader(kCsExposure, RL_COMPUTE_SHADER);
-            S.expProg = cs ? rlLoadComputeShaderProgram(cs) : 0;
+            S.expProg = LinkCompute(kCsExposure);
             if (!S.prog || !S.expProg) {
                 LOG_WARN("SceneTarget", "HDR shaders failed: RGBA8 target\n");
                 if (S.prog) rlUnloadShaderProgram(S.prog);
                 if (S.expProg) rlUnloadShaderProgram(S.expProg);
-                if (S.hizProg) rlUnloadShaderProgram(S.hizProg);
                 S.prog = S.expProg = 0;
                 S.hdr = false;
             } else {
                 S.locTonemap = glGetUniformLocation(S.prog, "tonemap");
                 S.locKnee = glGetUniformLocation(S.prog, "knee");
+                S.locGradeLut = glGetUniformLocation(S.prog, "gradeLut"); // (#3712)
+                S.locGradeOn = glGetUniformLocation(S.prog, "gradeOn"); // (#3712)
+                if (const char* gradeLut = getenv("RAYLIBGAME_GRADE_LUT")) LoadGradeLut(gradeLut); // (#3712)
+                S.locDither = glGetUniformLocation(S.prog, "ditherOn"); // (#4849)
                 S.locDt = glGetUniformLocation(S.expProg, "dt");
                 S.locKey = glGetUniformLocation(S.expProg, "key");
                 S.locEMin = glGetUniformLocation(S.expProg, "eMin");
                 S.locEMax = glGetUniformLocation(S.expProg, "eMax");
                 S.locTau = glGetUniformLocation(S.expProg, "tau");
                 // Bloom (#140): RAYLIBGAME_BLOOM=0 off, RAYLIBGAME_BLOOM_STRENGTH (0.04).
-                S.bloom = EnvFlagOr("RAYLIBGAME_BLOOM", true); // #3042: "0", "false" or "off" also turn it off
+                S.bloom = EnvFlagOr("RAYLIBGAME_BLOOM", S.wantBloom); // #3042: "0", "false" or "off" also turn it off
                 S.bloomStrength = std::clamp(envF("RAYLIBGAME_BLOOM_STRENGTH", S.bloomStrength), 0.0f, 1.0f);
-                if (S.bloom) {
-                    S.downProg = LinkRaster(kVs, kFsDown);
-                    S.upProg = LinkRaster(kVs, kFsUp);
-                    if (!S.downProg || !S.upProg) { LOG_WARN("SceneTarget", "bloom shaders failed: no bloom\n"); S.bloom = false; }
-                }
+                LinkBloom();
                 const float init[3] = { S.autoExposure ? 0.0f : 1.0f, 0.0f, 0.0f }; // 0: the first frame takes its target at once
                 glGenBuffers(1, &S.expBuf);
                 glBindBuffer(GL_SHADER_STORAGE_BUFFER, S.expBuf);
@@ -778,6 +886,7 @@ void main() {
         if (!S.prog) { LOG_WARN("SceneTarget", "resolve shader failed: reverse-Z off\n"); return false; }
         S.fxaaProg = LinkRaster(kVs, kFsFxaa); // (#1610)
         S.upProgRs = LinkRaster(kVs, kFsUpscale); // (#3383)
+        if (S.upProgRs) S.locUpDither = glGetUniformLocation(S.upProgRs, "ditherOn"); // (#4849)
         glGenVertexArrays(1, &S.vao);
         GLint samples = 0;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -788,15 +897,38 @@ void main() {
         { GLint maxS = 0; glGetIntegerv(GL_MAX_SAMPLES, &maxS); S.samples = std::clamp(S.samples, 0, std::max(1, (int)maxS)); }
     if (S.taaMode) S.samples = 0; // (#3430) TAA: one sample per pixel
         if (S.hiz) { // #134
-            const unsigned hcs = rlCompileShader(kCsHiZ, RL_COMPUTE_SHADER);
-            S.hizProg = hcs ? rlLoadComputeShaderProgram(hcs) : 0;
+            S.hizProg = LinkCompute(kCsHiZ);
             if (!S.hizProg) { LOG_WARN("SceneTarget", "Hi-Z shader failed: no occlusion culling\n"); S.hiz = false; }
         }
         S.outW = GetRenderWidth(); S.outH = GetRenderHeight();
         int sw, sh; ScaledSize(S.outW, S.outH, sw, sh);
         S.ok = Create(sw, sh);
+        LOG_INFO("SceneTarget", "first-draw init: compile and targets in %.1f ms\n", (GetTime() - t0) * 1000.0);
         return S.ok;
     }
+}
+
+// --check-shaders: the embedded shaders above, as the compile/link calls made them.
+std::vector<ShaderCheck_Unit> SceneTarget_EmbeddedShaders() {
+    return {
+        { "scenetarget:copy", kVs, kFs },
+        { "scenetarget:fxaa", kVs, kFsFxaa },
+        { "scenetarget:upscale", kVs, kFsUpscale },
+        { "scenetarget:hdr", kVs, kFsHdr },
+        { "scenetarget:down", kVs, kFsDown },
+        { "scenetarget:up", kVs, kFsUp },
+        { "scenetarget:hiz", "", kCsHiZ, true },
+        { "scenetarget:exposure", "", kCsExposure, true },
+    };
+}
+
+void TaaJitterToOutputPixels(float jx, float jy, int renderW, int renderH, int outW, int outH, float& ox, float& oy) {
+    ox = outW > 0 && renderW > 0 ? jx * (float)outW / (float)renderW : jx;
+    oy = outH > 0 && renderH > 0 ? jy * (float)outH / (float)renderH : jy;
+}
+void TaaHistorySize(int renderW, int renderH, int outW, int outH, int& w, int& h) {
+    w = outW > 0 ? outW : renderW;
+    h = outH > 0 ? outH : renderH;
 }
 
 bool SceneTarget_Available() { return Init(); }
@@ -868,8 +1000,8 @@ const Taa::Stored& SceneTarget_TaaPrevious() { return S.taaPrev; }
 bool SceneTarget_TaaMode() { return S.taaMode; }
 bool SceneTarget_TaaResolved() { return S.taaResolved; }
 bool SceneTarget_ReadTaaOutput(std::vector<float>& rgb, int& w, int& h) {
-    if (!S.taaTex[S.taaRead] || !S.taaHistTexValid || S.w <= 0 || S.h <= 0) return false;
-    w = S.w; h = S.h;
+    if (!S.taaTex[S.taaRead] || !S.taaHistTexValid || S.taaHistW <= 0 || S.taaHistH <= 0) return false;
+    w = S.taaHistW; h = S.taaHistH;
     rgb.resize((size_t)w * (size_t)h * 3);
     GLint prev = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
@@ -934,7 +1066,8 @@ bool SceneTarget_ReadHdr(std::vector<float>& rgba, int& w, int& h) {
 }
 
 void SceneTarget_ClearCoverage() {
-    if (!S.fbo || !S.hdr) return;
+    static const bool off = !EnvFlagOr("RAYLIBGAME_TRANSLUCENT_COVERAGE", true); // A/B
+    if (off || !S.fbo || !S.hdr || S.coverage) return; // once a frame: a second clear would drop what was written since
     rlDrawRenderBatchActive();
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -943,10 +1076,16 @@ void SceneTarget_ClearCoverage() {
     S.coverage = true;
 }
 
+void SceneTarget_HoldCoverage(bool hold) {
+    if (!S.coverage) return;
+    rlDrawRenderBatchActive(); // what is batched is drawn under the mask it was submitted under
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, hold ? GL_FALSE : GL_TRUE);
+}
+
 // (#4854) per-frame glGetUniformLocation count in the uniform setup: Hi-Z 4, composite base 1,
-// HDR 13, TAA 9. Mirrors the blocks below; update together.
+// HDR 13, TAA 13. Mirrors the blocks below; update together.
 static int SceneTarget_PostLocLookups(bool hizOn, bool hdr, bool taaRun) {
-    return (hizOn ? 4 : 0) + 1 + (hdr ? 13 : 0) + (taaRun ? 9 : 0);
+    return (hizOn ? 4 : 0) + 1 + (hdr ? 13 : 0) + (taaRun ? 13 : 0);
 }
 
 void SceneTarget_End() {
@@ -1057,6 +1196,10 @@ void SceneTarget_End() {
         if (S.hdr) {
             static const int nanCheck = getenv("RAYLIBGAME_NAN_CHECK") && getenv("RAYLIBGAME_NAN_CHECK")[0] == '1';
             glUniform1i(S.locTonemap, S.tonemap); glUniform1f(S.locKnee, S.knee);
+            // (#4849) One dither per path: here, or in the upscale pass after TAA. The LDR texture is 8-bit, so dithering
+            // only after FXAA or a plain upscale could not undo its banding.
+            glUniform1i(S.locDither, taaRun ? 0 : 1);
+            if (S.upProgRs) glProgramUniform1i(S.upProgRs, S.locUpDither, taaRun ? 1 : 0);
             glUniform1f(glGetUniformLocation(S.prog, "brightnessEV"), S.brightnessEV); // (#1166)
             glUniform1i(glGetUniformLocation(S.prog, "nanDebug"), nanCheck);
             glUniform1i(glGetUniformLocation(S.prog, "coverageOn"), S.coverage ? 1 : 0); // (#2581)
@@ -1081,6 +1224,11 @@ void SceneTarget_End() {
             glUniform1f(glGetUniformLocation(S.prog, "groundStrength"), S.groundStrength); // #137
             static const int ssaoDbg = getenv("RAYLIBGAME_SSAO_DEBUG") ? atoi(getenv("RAYLIBGAME_SSAO_DEBUG")) : 0;
             glUniform1i(glGetUniformLocation(S.prog, "ssaoDebug"), ssaoDbg);
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, S.gradeOn ? S.gradeTex : 0);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(S.locGradeLut, 3);
+            glUniform1i(S.locGradeOn, S.gradeOn ? 1 : 0);
         }
     }
     glBindVertexArray(S.vao);
@@ -1090,30 +1238,43 @@ void SceneTarget_End() {
     if (taaRun) { // (#3430) the resolve: the composite (ldrTex) and the history into the other history texture, which is then what is shown
         static const bool debugView = EnvFlag("RAYLIBGAME_TAA_DEBUG");
         static const float clipK = [] { const char* e = getenv("RAYLIBGAME_TAA_CLIP"); return e && e[0] ? std::clamp((float)atof(e), 0.25f, 4.0f) : 1.25f; }(); // GUESS 1.25 (variance clipping)
+        static const bool depthReject = EnvFlagOr("RAYLIBGAME_TAA_DEPTH", true); // (#4829) "0": no disocclusion test (A/B)
         const int dst = 1 - S.taaRead;
         const unsigned prog = taaShader.shader.id;
         const bool useHistory = S.taaHistoryValid && S.taaHistTexValid;
         glBindFramebuffer(GL_FRAMEBUFFER, S.taaFbo[dst]);
-        glViewport(0, 0, S.w, S.h);
+        glViewport(0, 0, S.taaHistW, S.taaHistH); // (#4268 B4)
         glUseProgram(prog);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, S.ldrTex);
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, S.taaTex[S.taaRead]);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, S.depthTex);
+        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, S.taaDepthTex);
         glActiveTexture(GL_TEXTURE0);
         {
             PROFILE_SCOPE("post:taa uniforms"); // (#4854)
+            glUniform1i(glGetUniformLocation(prog, "prevDepth"), 3);
+            glUniform2f(glGetUniformLocation(prog, "prevJitter"), S.taaDepthJitter[0], S.taaDepthJitter[1]);
+            glUniform1i(glGetUniformLocation(prog, "depthReject"), depthReject ? 1 : 0);
             glUniform1i(glGetUniformLocation(prog, "cur"), 0);
             glUniform1i(glGetUniformLocation(prog, "hist"), 1);
             glUniform1i(glGetUniformLocation(prog, "depthTex"), 2);
             const float16 rp = MatrixToFloatV(S.taaReproj); // column-major: m[c * 4 + r]
             glUniformMatrix4fv(glGetUniformLocation(prog, "reproj"), 1, GL_FALSE, rp.v);
             glUniform2f(glGetUniformLocation(prog, "jitter"), S.taaJitter[0], S.taaJitter[1]);
+            glUniform2f(glGetUniformLocation(prog, "outSize"), (float)S.taaHistW, (float)S.taaHistH); // (#4268 B4)
             glUniform1f(glGetUniformLocation(prog, "curWeight"), Taa::kCurrentWeight);
             glUniform1f(glGetUniformLocation(prog, "clipK"), clipK);
             glUniform1i(glGetUniformLocation(prog, "histValid"), useHistory ? 1 : 0);
             glUniform1i(glGetUniformLocation(prog, "debugView"), debugView ? 1 : 0);
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (depthReject) { // (#4829) keep this frame's depth for the next resolve
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, S.depthFbo);
+            glActiveTexture(GL_TEXTURE3);
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, S.w, S.h);
+            S.taaDepthJitter[0] = S.taaJitter[0]; S.taaDepthJitter[1] = S.taaJitter[1];
+        }
+        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE0);
@@ -1121,6 +1282,7 @@ void SceneTarget_End() {
         finalTex = S.taaTex[dst];
         GpuTimer_Mark("post:taa");
     }
+    const bool taaAligned = taaRun && S.taaHistW == S.outW && S.taaHistH == S.outH; // (#4268 B4)
     if (fxaaOn) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, S.outW, S.outH); // the window (the same as the scene's size at 100 %)
@@ -1134,7 +1296,7 @@ void SceneTarget_End() {
             static const bool bilinear = getenv("RAYLIBGAME_UPSCALE") && !strcmp(getenv("RAYLIBGAME_UPSCALE"), "bilinear");
             glUseProgram(S.upProgRs);
             glUniform1i(glGetUniformLocation(S.upProgRs, "src"), 0);
-            glUniform1i(glGetUniformLocation(S.upProgRs, "bicubic"), bilinear || !scaled ? 0 : 1); // (#3430: TAA at 100 %: the texels line up, one tap)
+            glUniform1i(glGetUniformLocation(S.upProgRs, "bicubic"), bilinear || !scaled || taaAligned ? 0 : 1); // (#3430: TAA at 100 %: the texels line up, one tap)
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
         GpuTimer_Mark("post:upscale"); // (#4879) FXAA or the upscale to the window
@@ -1158,6 +1320,7 @@ void SceneTarget_Unload() {
     if (S.upProg) rlUnloadShaderProgram(S.upProg);
     if (S.expProg) rlUnloadShaderProgram(S.expProg);
     if (S.hizProg) rlUnloadShaderProgram(S.hizProg);
+    if (S.gradeTex) glDeleteTextures(1, &S.gradeTex); // (#3712)
     if (S.expBuf) glDeleteBuffers(1, &S.expBuf);
     if (S.vao) glDeleteVertexArrays(1, &S.vao);
     S = State{};
@@ -1172,6 +1335,22 @@ void SceneTarget_SetTonemap(int curve) {
 int SceneTarget_Tonemap() { return S.tonemap; }
 // (#1166) Settings > Brightness: an exposure offset in stops, after auto-exposure and before the tonemap (-1..+1).
 void SceneTarget_SetBrightness(float ev) { if (getenv("RAYLIBGAME_BRIGHTNESS")) return; S.brightnessEV = std::clamp(ev, -1.0f, 1.0f); } // the env wins (captures)
+
+// (#5604) Settings > SSAO, contact shadows, bloom. A change re-creates the target (the depth copy, the bloom chain).
+void SceneTarget_SetPostEffects(bool ssao, bool contact, bool bloom) {
+    S.wantSsao = ssao; S.wantContact = contact; S.wantBloom = bloom;
+    ssao = EnvFlagOr("RAYLIBGAME_SSAO", S.wantSsao);
+    contact = EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", S.wantContact);
+    bloom = EnvFlagOr("RAYLIBGAME_BLOOM", S.wantBloom);
+    if (ssao == S.ssao && contact == S.contact && bloom == S.bloom) return;
+    S.ssao = ssao; S.contact = contact; S.bloom = bloom;
+    if (S.tried && S.hdr) { LinkBloom(); S.samplesDirty = true; }
+}
+void SceneTarget_PostEffects(bool& ssao, bool& contact, bool& bloom) {
+    ssao = S.tried ? S.ssao : EnvFlagOr("RAYLIBGAME_SSAO", S.wantSsao);
+    contact = S.tried ? S.contact : EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", S.wantContact);
+    bloom = S.tried ? S.bloom : EnvFlagOr("RAYLIBGAME_BLOOM", S.wantBloom);
+}
 
 // (#1610) Settings > Anti-aliasing: the scene's MSAA samples (0/1: none) and FXAA after the tonemap. A changed sample
 // count re-creates the target at the next frame. RAYLIBGAME_MSAA_SAMPLES and --aa (SceneTarget_ForceAntiAliasing) win.
@@ -1221,6 +1400,47 @@ void SceneTarget_OutputSize(int& w, int& h) { w = S.outW; h = S.outH; }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
+TEST(SceneTargetGradeLut, IdentityStripCornersAndMiddle) {
+    std::vector<unsigned char> px;
+    MakeGradeLutIdentity(px);
+    EXPECT_EQ(px.size(), (size_t)1024 * 32 * 4);
+    auto at = [&](int b, int g, int r) { return &px[((size_t)g * 1024 + b * 32 + r) * 4]; };
+    EXPECT_EQ(at(0, 0, 0)[0], 0); EXPECT_EQ(at(0, 0, 0)[1], 0); EXPECT_EQ(at(0, 0, 0)[2], 0); EXPECT_EQ(at(0, 0, 0)[3], 255);
+    EXPECT_EQ(at(31, 31, 31)[0], 255); EXPECT_EQ(at(31, 31, 31)[1], 255); EXPECT_EQ(at(31, 31, 31)[2], 255);
+    EXPECT_EQ(at(0, 0, 31)[0], 255); EXPECT_EQ(at(0, 0, 31)[1], 0); EXPECT_EQ(at(0, 0, 31)[2], 0);
+    EXPECT_EQ(at(0, 31, 0)[1], 255); EXPECT_EQ(at(31, 0, 0)[2], 255);
+    EXPECT_EQ(at(15, 15, 15)[0], (15 * 255 + 15) / 31);
+    EXPECT_EQ(at(15, 15, 15)[1], (15 * 255 + 15) / 31);
+    EXPECT_EQ(at(15, 15, 15)[2], (15 * 255 + 15) / 31);
+}
+TEST(SceneTargetGradeLut, SizeCheckAcceptsOnly1024By32) {
+    EXPECT_TRUE(GradeLutSizeOk(1024, 32));
+    EXPECT_FALSE(GradeLutSizeOk(1024, 31));
+    EXPECT_FALSE(GradeLutSizeOk(32, 32));
+    EXPECT_FALSE(GradeLutSizeOk(0, 0));
+}
+TEST(SceneTargetGradeLut, RgbImagePreparesToRgba8) {
+    // Heap buffer, not a std::vector: ImageFormat frees the source buffer and allocates a new one, so the
+    // Image must own its data (as LoadImage's does) or UnloadImage would double-free the vector's storage.
+    unsigned char* rgb = (unsigned char*)malloc((size_t)1024 * 32 * 3);
+    for (int p = 0; p < 1024 * 32; ++p) {
+        rgb[p * 3] = (unsigned char)(p % 256);
+        rgb[p * 3 + 1] = (unsigned char)((p >> 3) % 256);
+        rgb[p * 3 + 2] = (unsigned char)((p >> 6) % 256);
+    }
+    Image img{ rgb, 1024, 32, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8 };
+    PrepareGradeLutForUpload(img);
+    EXPECT_EQ(img.format, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    const unsigned char* px = (const unsigned char*)img.data;
+    EXPECT_EQ(px[0], 0); EXPECT_EQ(px[1], 0); EXPECT_EQ(px[2], 0); EXPECT_EQ(px[3], 255);
+    const unsigned char* last = px + ((size_t)1024 * 32 - 1) * 4;
+    EXPECT_EQ(last[0], (unsigned char)((1024 * 32 - 1) % 256));
+    EXPECT_EQ(last[1], (unsigned char)(((1024 * 32 - 1) >> 3) % 256));
+    EXPECT_EQ(last[2], (unsigned char)(((1024 * 32 - 1) >> 6) % 256));
+    EXPECT_EQ(last[3], 255);
+    UnloadImage(img);
+}
+
 // (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers (TonemapModeFromName, anon namespace above).
 TEST(SceneTargetTonemap, NamesMapToShaderModes) {
     EXPECT_EQ(TonemapModeFromName("knee"), 0);
@@ -1252,6 +1472,30 @@ TEST(SceneTargetTaaReset, PendingUntilAFrameConsumesIt) {
     EXPECT_FALSE(SceneTarget_TaaResetPending());
     EXPECT_FALSE(SceneTarget_TaaHistoryValid());
 }
+TEST(SceneTargetTaaB4, JitterToOutputScalesEachAxisByTheSizeRatio) {
+    float ox = 0.0f, oy = 0.0f;
+    TaaJitterToOutputPixels(0.25f, -0.5f, 640, 480, 1280, 960, ox, oy);
+    EXPECT_FLOAT_EQ(ox, 0.5f);
+    EXPECT_FLOAT_EQ(oy, -1.0f);
+}
+TEST(SceneTargetTaaB4, JitterToOutputPassesThroughWhenASizeIsUnknown) {
+    float ox = 0.0f, oy = 0.0f;
+    TaaJitterToOutputPixels(0.25f, -0.5f, 0, 0, 1280, 960, ox, oy);
+    EXPECT_FLOAT_EQ(ox, 0.25f);
+    EXPECT_FLOAT_EQ(oy, -0.5f);
+    TaaJitterToOutputPixels(0.25f, -0.5f, 640, 480, 1280, 0, ox, oy);
+    EXPECT_FLOAT_EQ(ox, 0.5f);
+    EXPECT_FLOAT_EQ(oy, -0.5f);
+}
+TEST(SceneTargetTaaB4, HistorySizeIsTheOutputSizeOrTheRenderSize) {
+    int w = 0, h = 0;
+    TaaHistorySize(640, 480, 1280, 960, w, h);
+    EXPECT_EQ(w, 1280);
+    EXPECT_EQ(h, 960);
+    TaaHistorySize(640, 480, 800, 0, w, h);
+    EXPECT_EQ(w, 800);
+    EXPECT_EQ(h, 480);
+}
 
 // (#4842) A camera cut invalidates last frame's Hi-Z pyramid: this frame's cull sees no pyramid
 // (frustum-only); SceneTarget_End rebuilds it for the next frame.
@@ -1269,7 +1513,7 @@ TEST(SceneTargetLocLookups, MirrorsThePostSetupBlocks) {
     EXPECT_EQ(SceneTarget_PostLocLookups(false, false, false), 1); // composite base
     EXPECT_EQ(SceneTarget_PostLocLookups(true, false, false), 5);  // + Hi-Z (4)
     EXPECT_EQ(SceneTarget_PostLocLookups(false, true, false), 14); // + HDR (13)
-    EXPECT_EQ(SceneTarget_PostLocLookups(false, false, true), 10); // + TAA (9)
-    EXPECT_EQ(SceneTarget_PostLocLookups(true, true, true), 27);   // all on: ~25/frame (#4854)
+    EXPECT_EQ(SceneTarget_PostLocLookups(false, false, true), 14); // + TAA (13)
+    EXPECT_EQ(SceneTarget_PostLocLookups(true, true, true), 31);   // all on (#4854)
 }
 #endif

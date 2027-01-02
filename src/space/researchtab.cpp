@@ -51,7 +51,7 @@ ImU32 LineColour(const std::string& line) {
 int ResearchTab_Team() {
     if (gNetRole == NetRole::Client && TeamStore_LocalTeam()) return TeamStore_LocalTeam(); // (#1886) the host's state, mirrored
     int team = Teams_Of(PlayerId_Local());
-    if (!team) team = Teams_CreateSolo(PlayerId_Local(), settings.mpName);
+    if (!team) team = Teams_CreateSolo(PlayerId_Local(), Settings_LocalNameOrDefault(settings.mpName));
     return team;
 }
 
@@ -234,7 +234,7 @@ void ResearchTab_Draw() {
             const bool done = st.milestoneDone.count({ mt, l }) > 0;
             const std::string text = MilestoneTrackTag(m->lines[l]) + (m->lines[l].text.empty() ? ResearchGate_LineLabel(m->lines[l]) : m->lines[l].text);
             if (done) ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.55f, 1.0f), "[x] %s", text.c_str());
-            else ImGui::Text("[ ] %s", text.c_str());
+            else ImGui::Text("[ ] %s%s", text.c_str(), ResearchGate_KillProgress(m->lines[l], st).c_str());
         }
     ImGui::TextDisabled("Deliveries and finds: look at a lab and press I with them in your inventory (a ruin's schematic stands in for any find for now).");
     ImGui::PopTextWrapPos();

@@ -37,7 +37,7 @@ constexpr unsigned Bit(SpRole r) { return 1u << (int)r; }
 // A wall or plinth part filling the box lo..hi: at the base, a corner, beside an opening, or under a roof.
 bool WallShaded(const Cells& cells, Int3 lo, Int3 hi) {
     if (lo.y < 2) return true; // the ground metre
-    if (Any(cells, { lo.x, hi.y + 1, lo.z }, { hi.x, hi.y + 2, hi.z }, Bit(SpRole::Roof))) return true;
+    if (Any(cells, { lo.x - 1, hi.y + 1, lo.z - 1 }, { hi.x + 1, hi.y + 2, hi.z + 1 }, Bit(SpRole::Roof))) return true;
     const unsigned solid = Bit(SpRole::Wall) | Bit(SpRole::Plinth) | Bit(SpRole::Column);
     const unsigned opening = Bit(SpRole::Window) | Bit(SpRole::Door);
     // The four side faces: -x, +x, -z, +z.
@@ -146,6 +146,32 @@ TEST(StructShade, DarkAtBaseCornerAndDoorway) {
     EXPECT_EQ(tintAt(7, 2, 0), 3); // doorway jambs
     EXPECT_EQ(tintAt(9, 2, 0), 3);
     EXPECT_LE(tintAt(4, 3, 0), 1); // the plain face
+}
+
+TEST(StructShade, DarkUnderEaves) {
+    SpBuilt out;
+    auto add = [&out](int x, int y, int z, SpRole role) {
+        out.parts.push_back(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+        out.roles.push_back(role);
+    };
+    add(0, 5, 0, SpRole::Wall);   // eave one cell in +x at hi.y+1
+    add(1, 6, 0, SpRole::Roof);
+    add(10, 5, 0, SpRole::Wall);  // eave one cell in +z at hi.y+1
+    add(10, 6, 1, SpRole::Roof);
+    add(20, 5, 0, SpRole::Wall);  // roof four cells above: not under it
+    add(20, 9, 0, SpRole::Roof);
+    add(30, 5, 0, SpRole::Wall);  // roof two cells to the side: beyond the eave
+    add(32, 6, 0, SpRole::Roof);
+    StructPlan_Shade(out, 1);
+    auto tintAt = [&out](int x, int y, int z) {
+        for (const Part& p : out.parts)
+            if (p.origin == Int3{ x, y, z }) return (int)p.tint;
+        return -1;
+    };
+    EXPECT_EQ(tintAt(0, 5, 0), 3);
+    EXPECT_EQ(tintAt(10, 5, 0), 3);
+    EXPECT_LE(tintAt(20, 5, 0), 1);
+    EXPECT_LE(tintAt(30, 5, 0), 1);
 }
 
 TEST(StructShade, BuiltHouseHasShades) {

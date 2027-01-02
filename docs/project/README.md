@@ -16,7 +16,8 @@ the vision, design and status spread over seven places that contradicted each ot
 | audio-plan.md | Audio status and roadmap (#1003 audio plan): what exists, open issues, proposed order | Draft for review; design text in design/audio.md |
 | design/progression-walkthrough.md | Estimated player minutes per milestone, bare hands to the first EBF (#1694); report-only | Design note; the pacing rulings in docs/notes/decisions.md win |
 
-Design plans for open issues: [research-insight-sources.md](design/research-insight-sources.md) (#3666).
+Design plans for open issues: [research-insight-sources.md](design/research-insight-sources.md) (#3666),
+[trader-dataset-gates.md](design/trader-dataset-gates.md) (#3211).
 
 ## How sessions read it
 - Coordinator: README, vision.md, roadmap.md and features.md at start.

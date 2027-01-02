@@ -25,5 +25,8 @@ void SpellSounds_Release(int manaKind);                            // the local 
 void SpellSounds_Impact(const std::string& code, const Planetoid& body, Vector3 local); // an effect `code` landing there
 void SpellSounds_Fizzle(const DVec3& spot);                       // essence spilled at an outlet
 void SpellSounds_Cue(const char* name, Sfx fallback, float volume = 1.0f, float fallbackPitch = 1.0f);
+// The level for a spell-cue name from the sound levels file: the full name first, then the phase prefix
+// ("spell_windup", "spell_release", "spell_impact") for spell_* names, else `fallback`.
+float SpellSound_CueLevel(const std::string& name, float fallback);
 
 #endif

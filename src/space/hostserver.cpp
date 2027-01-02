@@ -4,7 +4,9 @@
 #include "conjurefield.h"
 #include "compress_safe.h"
 #include "researchgate.h"
+#include "undergroundsites.h"
 #include "netinterest.h"
+#include "rocktug.h"
 #include "netguard.h"
 #include "textsafe.h"
 #include "tome.h"
@@ -27,6 +29,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "survival.h"
+#include "damagenumbers.h" // (#3391) DamageNumbers_Split
 #include "armour.h"
 #include "world.h"
 #include "worldgenparams.h"
@@ -42,18 +45,27 @@
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "dungeontraps.h"
 #include "plots.h"
+#include "strata.h" // (#3678) kRockSeqJoinLine
+#include "rocket.h" // (#5538) AboardAllowed: what counts as a craft
+#include "s0terrain.h" // (#5827) kJoinLine
 #include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
+#include "settlementfood.h" // (#3780) SettlementFood_HandInsert
+#include "settlerarrival.h" // (#5576) Arrival_Ask
+#include "settlerbody.h"    // (#5576) Settlers
+#include "settlers.h"       // (#5576) Settler_BasePlot
 #include "treeplants.h" // (#4325)
 #include "gamerng.h"
 #include "tools.h"
 #include "composed.h"
+#include "assemblywin.h"
 #include "animals.h"
 #include "creatures.h"
 #include "footsteps.h" // (#1224) players' step noise for creature hearing
 #include "suit.h"
 #include "combat.h"
+#include "menus.h" // settings.mpName
 #include "flares.h"
 #include "research.h"
 #include "teamquests.h"
@@ -70,6 +82,7 @@
 #include "forbiddenmagic.h"
 #include "burden.h"
 #include "magic.h"
+#include "leygrid.h"
 #include "manafield.h"
 #include "potions.h"
 #include "shrine.h"    // (#5327) a joined player's night cure
@@ -172,6 +185,11 @@ namespace {
         Player::NetState rest{};
         bool restValid = false;
         int restSpawns = 0;
+        // (#5538) The ride the host accepted (AboardAllowed): on until a step without `aboard`, or a respawn.
+        bool riding = false, rideFlies = false; // rideFlies: the craft can leave its pad, so its poses aren't bounded
+        bool rideMoved = false; // it left where it was boarded
+        uint64_t rideBody = 0, rideFromBody = 0; DVec3 rideAt{}, rideFrom{};
+        std::vector<std::pair<uint64_t, DVec3>> rideEnds; // where flights ended: the host never sees a craft land
         long long restTick = 0;
         std::deque<MsgInput> inputs;
         uint32_t lastApplied = 0;   // the client tick of the last input stepped (the owner replays the ones after)
@@ -188,6 +206,7 @@ namespace {
         // #337: its survival, simulated here with each input stepped (oxygen, power, food, temperature, falls, hits, death and
         // respawn), and its suit's numbers (the starting suit until suits are replicated, #331).
         SurvivalState survival;
+        ArmourWorn armourSent;       // (#5914) the worn set the client last got
         SuitStats suitStats = Suit_StatsOf(SuitState{});
         bool deathHandled = false;   // (#804) this death's drops are done (a grave, losses, or none)
         bool inNight = false; int deathsAtDusk = 0; // (#338) a night survived (dark fell and day came back without a death)
@@ -209,13 +228,20 @@ namespace {
         bool badGlyphLogged = false; // (#5443) its first unreadable glyph cast is logged, the rest only refused
         ShrineNight shrineNight;     // (#5327) the night so far for its shrine cure (not saved, as the local one isn't)
         double joinedAt = 0.0;     // (play time, added at the next write)
+        int staggersSent = 0;       // (#5840) poise.staggers last reported to its client (StepRemotes / ApplyRemoteHit)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
+        double lastSoftLanding = -1e9; // (#3907) sim time of its last soft landing that paid Athletics XP
+        double walked = 0.0;        // (#5648) m walked on the ground toward its next walk_10m
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
         std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
+        std::string settlersSeen; long long settlersAt = 0; // (#5576) the last SettlerState sent (seq zeroed), and when
+        std::string walletSeen;  // (#5643) last MsgWallet bytes sent to this client
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
-        int64_t barterCopper = 0;   // (#3781) its copper ledger with the caravan (unsaved, like the local one: no persistent copper yet, #3079)
+        bool aboard = false; // (#3859) its last stepped input was a rider's seat pose
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
+        DepthTracker depthTracker; long long depthNextTick = 0; // (#3770) depth milestone, in memory only
+        long long siteNextTick = 0; // (#3770) site-enter scan, once a second per remote, in memory only
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
     // (#1868) The item a player really holds: its loadout's, when the inventory the server keeps for it has one; else hands ("").
@@ -284,6 +310,54 @@ namespace {
         p.flyMode = true;
         return true;
     }
+    // (#5538) May this player's pose be taken as a rider's? The host simulates no craft: it knows the rocket plots as built,
+    // and where this player's own flights ended. So boarding is checked (player and seat pose near such a craft), and a
+    // craft that can't fly (no engine or guidance) stays bounded to it; a flying one's poses can't be checked here.
+    constexpr double kBoardReach = 10.0;   // m, the player to the craft: the cockpit aim reaches 7, the seat sits above
+    constexpr double kSeatReach = 4.0;     // m, the pose to the craft's cells (the seat; the spot stepped off to)
+    constexpr double kRideEndReach = 20.0; // m, around where a flight ended (the exit spot is beside the rocket)
+    // The velocity is zeroed except in a flight already accepted: a pad or boarding pose must not launch the player.
+    // A flight outlives a respawn here (a rider has no cockpit life support on the host, so its copy may die aboard).
+    bool AboardAllowed(Player& p, Remote& r, MsgInput& m) {
+        if (r.creative) return true; // (it may fly there anyway, #1922)
+        Planetoid* b = Planetoid::findNet(m.flyBody);
+        if (!b) return false;
+        bool ok = r.riding && r.rideFlies, flies = ok;
+        if (!ok) m.fvx = m.fvy = m.fvz = 0.0f;
+        DVec3 feet;
+        if (!ok && p.bodyLocal(feet) == b) {
+            for (const auto& [body, at] : r.rideEnds)
+                if (body == m.flyBody && (m.flyLocal - at).length() * b->scale <= kRideEndReach && (feet - at).length() * b->scale <= kRideEndReach) ok = flies = true;
+            if (!ok && b->plots) for (const auto& pl : b->plots->plots) {
+                if (std::none_of(pl->parts.begin(), pl->parts.end(), [](const Part& q) { return q.type == PartType::Cockpit; })) continue;
+                double seat = 1e30, stand = 1e30;
+                for (const auto& [c, ref] : pl->cells) {
+                    const DVec3 cell(pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }));
+                    seat = std::min(seat, (m.flyLocal - cell).length() * b->scale);
+                    stand = std::min(stand, (feet - cell).length() * b->scale);
+                }
+                if (seat > kSeatReach || stand > kBoardReach) continue;
+                const RocketStats st = Rocket_Stats(*pl, b);
+                ok = true; flies = flies || (st.engines > 0 && st.guidance > 0);
+            }
+        }
+        if (!ok) return false;
+        if (!r.riding) { r.rideMoved = false; r.rideFromBody = m.flyBody; r.rideFrom = m.flyLocal; }
+        // Judged on the pose before this one: the last is the exit spot, beside the craft even when it never moved.
+        else if (r.rideBody != r.rideFromBody || (r.rideAt - r.rideFrom).length() * b->scale > kSeatReach) r.rideMoved = true;
+        r.riding = true; r.rideFlies = flies; r.rideBody = m.flyBody; r.rideAt = m.flyLocal;
+        return true;
+    }
+    // A step without `aboard`: the ride is over. A flown craft is now wherever the last pose put it.
+    void EndRide(Remote& r) {
+        if (r.riding && r.rideFlies && r.rideMoved) {
+            const Planetoid* b = Planetoid::findNet(r.rideBody);
+            r.rideEnds.erase(std::remove_if(r.rideEnds.begin(), r.rideEnds.end(), [&](const auto& e) { return b && e.first == r.rideBody && (e.second - r.rideAt).length() * b->scale <= kRideEndReach; }), r.rideEnds.end());
+            r.rideEnds.emplace_back(r.rideBody, r.rideAt);
+            if (r.rideEnds.size() > 8) r.rideEnds.erase(r.rideEnds.begin());
+        }
+        r.riding = false;
+    }
     // (#3701) A rider's step: a player aboard a craft (ship pilot seat, rocket cockpit) is moved by the craft, so the
     // host's copy takes the seat pose the client sends (the fly pose fields, #1922) instead of stepping from the spot
     // it boarded at: the exit then reconciles at the exit spot, not a snap-back of the ride's length.
@@ -299,9 +373,18 @@ namespace {
         if (!Combat1_On()) return 0;
         return (uint8_t)Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite);
     }
-    void Host_StepRemoteStatus(Remote& r, float dt) { // (#4021) a remote's status timers decay here; the DOT damage stays with #3907.
-        if (!Combat1_On() || r.survival.dead) return;
-        Status_Step(r.survival.status, dt, r.player.inWater, r.survival.resist);
+    // (#4021) A remote's status timers and their damage over time, as Combat_Step runs them for the local player; the
+    // health reaches its client in Vitals.
+    void Host_StepRemoteStatus(Remote& r, float dt) {
+        SurvivalState& sv = r.survival;
+        if (!Combat1_On()) { r.player.statusSpeed = 1.0f; return; } // as Combat_Step's else branch
+        if (sv.dead) return;
+        const float dot = Status_Step(sv.status, dt, r.player.inWater, sv.resist);
+        if (dot > 0.0f && !sv.invulnerable) {
+            sv.health -= dot;
+            sv.lastHarm = sv.status.poison > 0.0f ? "poison" : sv.status.burn > 0.0f ? "burn" : "bleed";
+        }
+        r.player.statusSpeed = Status_SpeedFactor(sv.status); // chilled 0.7, frozen 0, back to 1.0 when the effect ends
     }
     bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale); // (below)
     void Host_RemoteMagicEvents(Scene& world, uint32_t session, Remote& r, float dt); // (below, #5327)
@@ -320,16 +403,46 @@ namespace {
         Potion_Tick(r.potions, dt); Potion_Tick(r.potionsSeen, dt); // (#5327) the client runs its own timers down too
     }
     // The host's survival step and touchdown for a remote player (also run by the tests' hooks below).
-    void RemoteLanding(Remote& r, float impactSpeed) { Survival_OnLandingFor(r.survival, r.suitStats, impactSpeed, false, &r.skills); }
+    void RemoteLanding(uint32_t session, Remote& r, float impactSpeed) {
+        if (Survival_OnLandingFor(r.survival, r.suitStats, impactSpeed, false, &r.skills, &r.lastSoftLanding)) RemoteXp(session, "soft_landing"); // (#3907)
+    }
     void RemoteSurvivalStep(Scene& world, Remote& r, const PlayerInput& in, float dt) {
         Survival_StepFor(world, dt, in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false, &r.skills); // (#337; #5539: his perks)
     }
+    uint32_t ConnOf(uint32_t session); // (below)
+    int TeamOfSession(uint32_t session); // (below)
+    std::map<std::string, double> AllAmounts(Inventory& inv); // (below)
+    void SendChangedItems(uint32_t conn, Inventory& inv, std::map<std::string, double> before); // (below)
+    // (#3906) An online joined player's food ages on the server's copy, at the rate of the local player's (main.cpp).
+    void SpoilRemote(uint32_t conn, Remote& r, int64_t ticks) {
+        bool due = false; // (the amounts are taken only when something can turn to rot)
+        for (const InvSlot& s : r.inventory.grid()) due = due || (!s.empty() && s.freshLeft >= 0 && s.freshLeft <= ticks);
+        if (!due) { r.inventory.spoil(ticks); return; }
+        const auto before = AllAmounts(r.inventory);
+        r.inventory.spoil(ticks);
+        SendChangedItems(conn, r.inventory, before);
+    }
+    template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
+    void Host_StepRemotePoise(Remote& r, float dt) { // (#5840) as Combat_Step does for the local player: a stagger ends, poise comes back
+        if (Combat3_On()) Poise_Step(r.survival.poise, dt);
+    }
+    // (#5840) A stagger from any source that did not go through ApplyRemoteHit (dungeon traps, the methane blast,
+    // Survival_StepFor on a remote): report it once with a zero-damage MsgDamage. hitFx 0 / dealt 0 shows no hit.
+    void Host_SendMissedStagger(uint32_t session, Remote& r) {
+        if (r.survival.poise.staggers <= r.staggersSent) return;
+        r.staggersSent = r.survival.poise.staggers;
+        if (const uint32_t conn = ConnOf(session); conn) { MsgDamage m; m.stagger = 1; SendMsg(conn, m); }
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
+            Host_StepRemotePoise(r, (float)(SimTick() - r.tick) * SimDt()); // (#5840) by the sim time passed, inputs or none
+            Host_SendMissedStagger(session, r); // (#5840) staggers from traps / methane / future sources, once each
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false);
             Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
             Host_RemoteMagicEvents(world, session, r, (float)(SimTick() - r.tick) * SimDt()); // (#5327)
+            Host_StepRemoteStatus(r, (float)(SimTick() - r.tick) * SimDt()); // (#4021) by the sim time passed, as magic
+            if (const uint32_t conn = ConnOf(session); conn && SimTick() > r.tick) SpoilRemote(conn, r, SimTick() - r.tick); // (#3906)
             r.budget = std::min(kMaxBudget, r.budget + (double)(SimTick() - r.tick));
             r.tick = SimTick();
             while (r.inputs.size() > kMaxQueuedInputs) { r.carried |= r.inputs.front().pressed; r.inputs.pop_front(); }
@@ -343,13 +456,14 @@ namespace {
             int stepsThisFrame = 0;
             while (r.budget >= 1.0 && !r.inputs.empty() && stepsThisFrame++ < kMaxStepsPerFrame) {
                 r.budget -= 1.0;
-                const MsgInput m = r.inputs.front();
+                MsgInput m = r.inputs.front();
                 r.inputs.pop_front();
                 PlayerInput in;
                 in.enabled = true; in.held = m.held; in.pressed = m.pressed | r.carried;
                 r.lastHeld = m.held; // (#334: a block held when an animal bites)
                 r.carried = 0;
                 r.lastApplied = m.tick;
+                r.aboard = m.aboard;
                 r.forwardLocal = { m.fx, m.fy, m.fz };
                 if (Planetoid* b = r.player.nearest ? r.player.nearest : StartBody(world)) r.player.forward = b->dirToWorld(r.forwardLocal);
                 RenderOriginScope frame(world, r.player.position);
@@ -365,22 +479,50 @@ namespace {
                     const std::string offHand = r.inventory.offHand().id;
                     const bool rmbBlocks = Host_BlocksWith(m.held, HeldItem(session)) && Combat_IsShield(offHand);
                     Combat_BlockStepFor(r.survival, r.skills, offHand, rmbBlocks, in.down(Act::Secondary), SimDt(), false); // (#3433) no status bar on the host
-                    r.player.statusSpeed = 1.0f; // (#3433) status effects set statusSpeed locally; a remote has none
+                    r.player.statusSpeed = Combat_WalkSpeedFactor(r.survival); // (#5840) chilled, frozen and staggered: as Combat_Step
                     Combat_MoveStepFor(r.survival, r.player, r.skills, offHand, SimDt(), in);
                 }
-                if (!r.survival.dead && !(m.aboard && RiderPoseTo(world, r.player, m)) && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#3701: a rider's seat pose, above; #1922: a flyer's pose)
+                if (!m.aboard) EndRide(r);
+                if (!r.survival.dead && !(m.aboard && AboardAllowed(r.player, r, m) && RiderPoseTo(world, r.player, m)) && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#3701: a rider's seat pose, above; #1922: a flyer's pose)
                     // (#1922) Only the client flies: a step it didn't fly isn't flown here either (here fly mode flies
                     // world.camera), and its F or double jump can't start flight here; the client's next step says it flies.
                     const bool flyAllowed = r.player.flyAllowed;
                     r.player.flyMode = false; r.player.flyAllowed = false;
                     r.player.update(world, in, SimDt());
                     r.player.flyAllowed = flyAllowed;
-                    if (r.player.landingSpeed > 0.0f) RemoteLanding(r, r.player.landingSpeed);
+                    if (r.player.landingSpeed > 0.0f) RemoteLanding(session, r, r.player.landingSpeed);
+                    // (#5648) Athletics for walking; only a step simulated here counts, not a rider's or flyer's pose
+                    for (int n = SkillPlay_WalkEvents(r.walked, r.player, SimDt()); n > 0; --n) RemoteXp(session, "walk_10m");
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 RemoteSurvivalStep(world, r, in, SimDt());
             }
-            Host_StepRemoteStatus(r, (float)SimDt());
+            // (#3770) depth milestone: once a second per joined player, in memory only.
+            if (ResearchGate_HasDepthLine()) {
+                if (r.survival.dead) r.depthTracker.Reset();
+                else if (SimTick() >= r.depthNextTick) {
+                    r.depthNextTick = SimTick() + llround(1.0 / SimDt());
+                    const std::vector<int> targets = ResearchGate_DepthTargets();
+                    if (!targets.empty()) {
+                        bool hasDepth = false; float depth = 0.0f;
+                        if (Planetoid* body = r.player.nearest) {
+                            if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                                const Vector3 p = body->toLocalOf(r.player.position, world.renderOrigin);
+                                if (Vector3Length(p) > 0.0f) {
+                                    depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
+                                    hasDepth = true;
+                                }
+                            }
+                        }
+                        const int peak = r.depthTracker.Step(false, r.player.flyMode, r.player.spawns, hasDepth, depth, (float)targets.front());
+                        if (peak >= 0) {
+                            ResearchGate_SelectTeam(TeamOfSession(session));
+                            ResearchGate_MarkDepth(peak);
+                            ResearchGate_SelectTeam(0);
+                        }
+                    }
+                }
+            }
         }
     }
     MsgPlayerState StateOf(Scene& world, uint32_t session, const Remote& r) {
@@ -399,6 +541,7 @@ namespace {
         return s;
     }
     void SendInventoryDeltas(uint32_t conn, const Inventory& inv, const std::map<std::string, double>& before); // (below)
+    MsgInvLayout InvLayoutOf(const Inventory& inv); // (below, #6929)
     void FlushInstanceDeltas(); // (below, #1446)
     void SendFocusBooksOf(uint32_t conn, const Inventory& inv); // (below, #2595)
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held); // (below, #1449)
@@ -440,6 +583,23 @@ namespace {
         DVec3 local;
         return b && p.bodyLocal(local) == b ? local.toFloat() : Vector3{ 1e30f, 0, 0 };
     }
+    // (#3134) One listener's relay gate, shared by RelayVoice and its byte-count test: joined, not the speaker,
+    // on the speaker's body, within kNetVoiceRangeM once the body's scale is applied.
+    struct VoiceListener { bool joined; uint32_t session; uint64_t body; Vector3 at; double scale; };
+    bool VoiceRelayEligible(const MsgVoiceChat& v, uint64_t fromBody, const Vector3& mouth, const VoiceListener& l) {
+        return l.joined && l.session != v.from && l.body == fromBody &&
+               Vector3Distance(l.at, mouth) * (float)l.scale <= kNetVoiceRangeM;
+    }
+#ifdef RAYLIBGAME_UNIT_TESTS
+    // (#3134) Bytes one frame costs the host for one speaker: the serialized frame times the eligible listeners.
+    size_t VoiceRelayFrameBytes(const MsgVoiceChat& v, uint64_t fromBody, const Vector3& mouth,
+                                const std::vector<VoiceListener>& listeners) {
+        NetWriter w; NetWrite(w, v);
+        size_t n = 0;
+        for (const VoiceListener& l : listeners) if (VoiceRelayEligible(v, fromBody, mouth, l)) ++n;
+        return n * w.bytes.size();
+    }
+#endif
     // (#3134) A voice frame to the other joined players on the speaker's body within kNetVoiceRangeM, unreliable.
     void RelayVoice(const MsgVoiceChat& v) {
         auto sit = remotes.find(v.from);
@@ -450,7 +610,8 @@ namespace {
             if (!p.joined || p.session == v.from) continue;
             auto rit = remotes.find(p.session);
             uint64_t body = 0; Vector3 at{}; double s = 1.0;
-            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) || body != from || Vector3Distance(at, mouth) * (float)s > kNetVoiceRangeM) continue;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) ||
+                !VoiceRelayEligible(v, from, mouth, VoiceListener{ p.joined, p.session, body, at, s })) continue;
             Net_Send(conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
         }
     }
@@ -518,6 +679,18 @@ namespace {
             if (rit == remotes.end() || !rit->second.player.nearest) continue;
             const Planetoid* b = rit->second.player.nearest;
             gInterestCentres.push_back({ (uint64_t)b->id, b->toLocalD(rit->second.player.position).toFloat(), (uint32_t)s.id }); // (#2716) who: their shower timer
+            if (ResearchGate_HasSiteLine() && SimTick() >= rit->second.siteNextTick) { // (#3770) site milestone: once a second per remote, and only with a site line
+                rit->second.siteNextTick = SimTick() + llround(1.0 / SimDt());
+                if (const auto* pf = dynamic_cast<const PlanetField*>(b->field.get())) {
+                    const Vector3 local = b->toLocalD(rit->second.player.position).toFloat();
+                    std::vector<UndergroundSite> under; UndergroundSites_Near(*pf, local, 32.0f, under); // 32 m covers the box half-diagonal ~18 m
+                    if (const std::string kind = SiteEnterKind(under, local); !kind.empty()) {
+                        ResearchGate_SelectTeam(TeamOfSession(s.id));
+                        ResearchGate_MarkSiteEnter(kind);
+                        ResearchGate_SelectTeam(0);
+                    }
+                }
+            }
         }
     }
     // A client's swing at an animal: the animal must be on its player's body and within reach of the server's player (+ the
@@ -571,6 +744,10 @@ namespace {
         return outBytes != r.gravesSeen;
     }
     void SendGravesFor(uint32_t conn, Scene& world, uint32_t session); // (below, with Send)
+    // (#3553) A listen host's own team keeps its members' graves too (by the name on the host's record).
+    void AddHostName(std::vector<std::string>& online) {
+        if (!Headless() && gNetRole != NetRole::Client) online.push_back(Settings_LocalNameOrDefault(settings.mpName));
+    }
     void StepGraves(Scene& world) {
         const bool pickupTick = SimTick() - lastGravePickup >= 6; // ten times a second
         if (pickupTick) lastGravePickup = SimTick();
@@ -591,6 +768,7 @@ namespace {
                        r.player.flyMode ? "flying" : r.player.grounded ? "on the ground" : "in the air");
                 const auto before = AllAmounts(r.inventory);
                 if (Combat_OnDeathFor(r.inventory, nullptr, r.player, name, deathDrops, false)) ++gravesMade;
+                Skills_OnDeath(r.skills); r.skillsDirty = true; r.skillsSentAt = -1e9; // (#3907) as the local player's death
                 SendChangedItems(conn, r.inventory, before);
             } else if (!r.survival.dead) {
                 r.deathHandled = false;
@@ -602,7 +780,7 @@ namespace {
                 }
             }
         }
-        if (GetTime() - lastGraveDecay > 10.0) { lastGraveDecay = GetTime(); Combat_UpdateGraveOwners(online, (int64_t)time(nullptr)); }
+        if (GetTime() - lastGraveDecay > 10.0) { lastGraveDecay = GetTime(); AddHostName(online); Combat_UpdateGraveOwners(online, (int64_t)time(nullptr)); }
         if (Combat_GraveVersion() != gravesSent) {
             gravesSent = Combat_GraveVersion();
             for (const auto& [conn, p] : peers) if (p.joined) SendGravesFor(conn, world, p.session);
@@ -737,6 +915,91 @@ namespace {
         SendTreePlantPieces(treePlantChanges, false, conns);
         treePlantChanges.clear();
     }
+    // (#3859) Rift gates. riftSent: the built ends as the joined clients last heard them; a change sends that end, a loss
+    // (a load or reset) the whole set.
+    std::vector<NetRiftEnd> riftSent;
+    double nextRiftCheck = 0.0; // the tick looks once a second; a request and a join look at once
+    std::vector<NetRiftEnd> RiftEndsNow(Scene& world) {
+        std::vector<RiftEndState> ends;
+        Structures_RiftStates(world, ends);
+        std::vector<NetRiftEnd> out;
+        for (const RiftEndState& e : ends) out.push_back({ e.body, (uint8_t)e.end, e.plot, e.repaired });
+        return out;
+    }
+    void SendRiftEnds(const std::vector<NetRiftEnd>& ends, bool clear, uint32_t conn) { // conn 0: every joined client
+        for (size_t at = 0; at < ends.size() || (clear && at == 0); at += kNetRiftEndsMax) {
+            MsgRiftState m; m.clear = clear && at == 0;
+            m.ends.assign(ends.begin() + at, ends.begin() + std::min(ends.size(), at + kNetRiftEndsMax));
+            if (conn) SendMsg(conn, m); else SendToJoined(m);
+        }
+    }
+    void SendRiftChanges(Scene& world) {
+        if (std::none_of(peers.begin(), peers.end(), [](const auto& p) { return p.second.joined; })) return; // (a join sends the whole set)
+        nextRiftCheck = GetTime() + 1.0;
+        const std::vector<NetRiftEnd> now = RiftEndsNow(world);
+        auto at = [](const std::vector<NetRiftEnd>& v, const NetRiftEnd& e) { return std::find_if(v.begin(), v.end(), [&](const NetRiftEnd& o) { return o.body == e.body && o.end == e.end; }); };
+        std::vector<NetRiftEnd> changed;
+        for (const NetRiftEnd& e : now) { const auto it = at(riftSent, e); if (it == riftSent.end() || it->plot != e.plot || it->repaired != e.repaired) changed.push_back(e); }
+        const bool lost = std::any_of(riftSent.begin(), riftSent.end(), [&](const NetRiftEnd& e) { return at(now, e) == now.end(); });
+        if (lost) SendRiftEnds(now, true, 0);
+        else if (!changed.empty()) SendRiftEnds(changed, false, 0);
+        riftSent = now;
+    }
+    // (#3859) The joined players within 150 m of the one who acted see and hear it too.
+    void TellRiftNear(Scene& world, uint32_t conn, const MsgRiftResult& res, const DVec3& at) { // conn: told already (0: nobody)
+        for (const auto& [c, p] : peers) {
+            if (c == conn || !p.joined) continue;
+            const auto other = remotes.find(p.session);
+            if (other == remotes.end()) continue;
+            const MsgPlayerState o = StateOf(world, p.session, other->second);
+            if (o.body == res.body && (o.local - at).length() < 150.0) SendMsg(c, res);
+        }
+    }
+    // (#3859) A joined player's E at a rift end: judged from the host's copy of its place and inventory, one at a time
+    // (so an end is repaired, and paid for, once).
+    void OnRift(Scene& world, uint32_t conn, uint32_t session, const MsgRiftRequest& q) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return;
+        Remote& rm = rit->second;
+        MsgRiftResult res; res.session = session; res.reqId = q.reqId; res.body = q.body; res.end = q.end;
+        Planetoid* body = Planetoid::findNet(q.body);
+        const auto* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
+        const MsgPlayerState ps = StateOf(world, session, rm);
+        const Vector3 me = ps.local.toFloat();
+        constexpr float kRiftReach = 30.0f; // as the local player's press (MachineInteract)
+        const Vector3 start = pf ? pf->findSpawnDir(body->seed) : Vector3{ 0, 1, 0 };
+        if (pf && ps.body == q.body && !rm.survival.dead && !rm.aboard && Structures_RiftEndAt(*body, start, me, kRiftReach) == q.end) {
+            std::map<std::string, double> before;
+            for (const InvSlot& s : rm.inventory.grid()) if (!s.empty()) before[s.id] = rm.inventory.amount(s.id);
+            if (q.op == NetRiftOp::Complete) {
+                switch (Structures_RepairRift(*body, *pf, start, q.end, rm.inventory)) {
+                case RiftRepairResult::Repaired: res.code = NetRiftCode::Repaired; break;
+                case RiftRepairResult::MissingPieces: res.code = NetRiftCode::NeedPieces; break;
+                case RiftRepairResult::AlreadyRepaired: res.code = NetRiftCode::AlreadyRepaired; break;
+                case RiftRepairResult::Unfilled: res.code = NetRiftCode::Unfilled; break;
+                default: break;
+                }
+            } else {
+                RiftTravel travel;
+                switch (Structures_TravelRift(*body, start, me, kRiftReach, rm.inventory, travel)) {
+                case RiftTravelResult::Travelled: { // 1 m over the other end, at rest, as the local player's jump
+                    const float r = pf->radius + pf->elevation(travel.destDir) + 1.0f;
+                    Host_TeleportPlayer(world, session, q.body, DVec3(travel.destDir) * (double)r, false);
+                    rm.restValid = false; // (#844) or a gap in its inputs would put it back where it stood
+                    res.code = NetRiftCode::Travelled;
+                    break;
+                }
+                case RiftTravelResult::NotRepaired: res.code = NetRiftCode::NotRepaired; break;
+                case RiftTravelResult::NoCharge: res.code = NetRiftCode::NoCharge; break;
+                default: break;
+                }
+            }
+            SendInventoryDeltas(conn, rm.inventory, before);
+        }
+        SendRiftChanges(world); // the state first: the client reads it with the answer
+        SendMsg(conn, res);
+        if (res.code == NetRiftCode::Repaired) TellRiftNear(world, conn, res, ps.local);
+    }
     bool treePlantsResync = false; // (#4325) a load or reset cleared the store: resend next tick
     void SendTreePlantResync() {
         if (!treePlantsResync) return;
@@ -771,6 +1034,95 @@ namespace {
         const MsgCaravanState m = Caravan_StateMsg();
         for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendCaravanTo(conn, it->second, world, m);
     }
+    // (#5576) The settlers to each joined client: those on its body within kSettlerViewM, as one whole list. Sent at 10 Hz
+    // when it changed, and again every 2 s (unreliable: the client drops a settler it hasn't heard of for 6 s).
+    constexpr float kSettlerViewM = 500.0f; // m (GUESS)
+    constexpr float kRecruitSlackM = 1.5f;  // m past kAskReach: the client measures from its eye, and a moment earlier
+    long long lastSettlerSend = 0;
+    uint32_t settlerSeq = 0;
+    int recruits = 0, recruitsRefused = 0;
+    void SendSettlers(const Scene& world) {
+        if (SimTick() - lastSettlerSend < 6) return;
+        lastSettlerSend = SimTick();
+        std::vector<NetSettler> all;
+        for (const Settler& s : Settlers())
+            for (const auto& o : world.objects)
+                if (const auto* p = dynamic_cast<const Planetoid*>(o.get()); p && p->netId && p->name == s.body) {
+                    all.push_back({ s.netId, p->netId, s.pos, s.heading, s.moveSpeed, s.waiting });
+                    break;
+                }
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, scale)) continue;
+            Remote& r = rit->second;
+            MsgSettlerState m;
+            for (const NetSettler& s : all)
+                if (s.body == body && (float)((s.pos - DVec3(at)).length() * scale) <= kSettlerViewM) m.settlers.push_back(s);
+            NetWriter w; NetWrite(w, m);
+            std::string bytes((const char*)w.bytes.data(), w.bytes.size());
+            const bool same = bytes == r.settlersSeen;
+            if (r.settlersSeen.empty() && m.settlers.empty()) continue; // nothing to tell, nothing told
+            if (same && (SimTick() - r.settlersAt < 120 || m.settlers.empty())) continue;
+            r.settlersSeen = std::move(bytes);
+            r.settlersAt = SimTick();
+            m.seq = ++settlerSeq;
+            NetWriter out; NetWrite(out, m);
+            Net_Send(conn, out.bytes.data(), (uint32_t)out.bytes.size(), false);
+        }
+    }
+    // (#5576) A joined player's E at a survivor: only one still waiting, on the player's body and within reach.
+    void OnRecruit(Scene& world, uint32_t conn, uint32_t session, const MsgRecruit& q) {
+        auto rit = remotes.find(session);
+        uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+        if (rit == remotes.end() || rit->second.survival.dead || !RemoteLocal(rit->second, body, at, scale)) { ++recruitsRefused; return; }
+        const Planetoid* b = Planetoid::findNet(body);
+        bool near = false;
+        for (const Settler& s : Settlers())
+            if (s.netId == q.netId) near = s.waiting && b && s.body == b->name && (s.pos - DVec3(at)).length() * scale <= kAskReach + kRecruitSlackM;
+        const Planetoid* home = nullptr;
+        DVec3 askedAt{};
+        const uint8_t code = near ? Arrival_Ask(world, q.netId, home, askedAt) : 0;
+        if (!code) { ++recruitsRefused; return; }
+        ++recruits;
+        SendMsg(conn, MsgRecruitResult{ code, body, askedAt });
+    }
+
+    // (#5643) Each player's copper, the traders' purses and their best prices, when they differ from what was last sent
+    // (the join, a deal by anyone, a new trade day).
+    void SendWallet(uint32_t conn, Remote& r) {
+        const long long day = TradeRel_Day(WorldTime());
+        MsgWallet m;
+        m.copper = r.survival.copper;
+        m.caravanPurse = TradePurse_Get(kCaravanPurseId, day).left;
+        if (const TraderRecord* t = Trader_Stock()) {
+            m.traderPurse = TradePurse_Get(t->name, day).left;
+            const TradeRel rel = TradeRel_Read(r.record.uuid, t->name);
+            m.payPct = (uint16_t)rel.payBestPct; m.receivePct = (uint16_t)rel.receiveBestPct;
+        }
+        NetWriter w; NetWrite(w, m);
+        std::string bytes((const char*)w.bytes.data(), w.bytes.size());
+        if (bytes == r.walletSeen) return;
+        r.walletSeen = std::move(bytes);
+        SendMsg(conn, m);
+    }
+    void SendWallets() {
+        for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendWallet(conn, it->second);
+    }
+    // (#1279) The rocks the tugs hold: the whole set when it changes and once a second (which also covers a ring rock a
+    // client had not built yet); a joining client gets it at once.
+    std::vector<std::pair<uint64_t, bool>> rockTugSent;
+    long long rockTugSentAt = 0;
+    bool rockTugForce = false; // a player joined: send even if unchanged
+    void SendRockTugs(Scene& world) {
+        const MsgRockTugState m = RockTug::State(world.objects);
+        std::vector<std::pair<uint64_t, bool>> now;
+        for (const NetTugRock& k : m.rocks) now.push_back({ k.id, k.tethered });
+        if (!rockTugForce && now == rockTugSent && (now.empty() || SimTick() - rockTugSentAt < 60)) return;
+        rockTugSent = now; rockTugSentAt = SimTick(); rockTugForce = false;
+        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
+    }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
     // kMachineRange of each player go out (as part lists) twice a second when they change. Results of a player's action
@@ -780,6 +1132,7 @@ namespace {
     long long lastMachineViews = 0, lastMachineStates = 0;
     int machineActions = 0, machineActionsRefused = 0;
     struct MachineWatch { Factory::MachineKey key{ 0, 0, -1 }; bool on = false; };
+    std::map<uint32_t, double> crankRefuseAfter; // (#1311) session -> when a refused crank may say so again
     std::map<uint32_t, MachineWatch> machineWatch;                                    // session -> its open machine
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStatesSent; // (session, (body, plot)) -> parts
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int, std::string>>> machineAnvilsSent; // (#3913) (session, (body, plot)) -> the anvil list last sent
@@ -807,15 +1160,33 @@ namespace {
     }
     bool ListOut(std::vector<int>& sent, const std::vector<int>& parts) { if (parts == sent) return false; sent = parts; return true; } // (#3914) whether one of the plot's lists (stalled or unpowered) changed since the last message
     bool RatesOut(std::vector<uint8_t>& sent, const std::vector<uint8_t>& rates) { if (rates == sent) return false; sent = rates; return true; } // (#4211) whether the rates list changed since the last message
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int32_t, int32_t>>> machineSpeedsSent; // (#1311) (session, (body, plot)) -> turning parts last sent
+    // (#1311) What MachineStates carries of a plot's rotation: the turning parts only, in tenths of RPM (so a speed that
+    // barely moves sends nothing).
+    std::vector<std::pair<int32_t, int32_t>> TurningParts(const std::vector<std::pair<int, float>>& speeds) {
+        std::vector<std::pair<int32_t, int32_t>> out;
+        for (const auto& [part, rpm] : speeds) if (const long v = std::lround(rpm * 10.0f); v != 0) out.push_back({ part, (int32_t)v });
+        return out;
+    }
+    template <class Map> void ForgetSession(Map& sent, uint32_t session) {
+        for (auto it = sent.begin(); it != sent.end();)
+            if (it->first.first == session) it = sent.erase(it); else ++it;
+    }
+    void ForgetMachinesSent(uint32_t session) { // what MachineStates remembers of having told a session
+        ForgetSession(machineStatesSent, session); ForgetSession(machineAnvilsSent, session); ForgetSession(machineStalledSent, session);
+        ForgetSession(machineUnpoweredSent, session); ForgetSession(machineRatesSent, session); ForgetSession(machineSpeedsSent, session);
+    }
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
     std::map<std::pair<uint32_t, Factory::MachineKey>, uint64_t> chestViewSent; // (session, chest) -> hash of what it was sent
+    std::unordered_map<uint32_t, uint32_t> claimInside; // by session: the claim it stood in at the last step (enter/leave lines)
     bool ClaimBlocks(uint32_t session, const Planetoid* b, Vector3 local, bool count = true); // (#343, below)
     struct ForgeSent { std::vector<uint8_t> bytes; };   // (#1613) the forge state last sent to a session (the first send always goes)
     std::map<uint32_t, ForgeSent> forgeSent;
     void SendForgeState(uint32_t conn, uint32_t session, Planetoid& b, uint32_t plotId, int part); // (below)
     std::string ClaimRefusal(const Planetoid* b, Vector3 local);
+    void OnDriveAction(uint32_t conn, uint32_t session, Remote& rm, Planetoid& b, Plot& plot, int part); // (#3839, below)
     std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> ChestsNear(uint32_t session, const Remote& r) { // (#343: not another team's claimed chests)
         std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> out;
         Planetoid* b = r.player.nearest;
@@ -923,11 +1294,17 @@ namespace {
                     std::vector<int> stalled = Factory::StalledParts(b->id, pl->id); std::sort(stalled.begin(), stalled.end()); // (#3914)
                     std::vector<int> unpowered = Factory::UnpoweredParts(b->id, pl->id); std::sort(unpowered.begin(), unpowered.end());
                     auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }]; auto& sentRates = machineRatesSent[{ p.session, { b->id, pl->id } }];
-                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); const bool ratesOut = RatesOut(sentRates, rates); if (!workOut && !stalledOut && !unpoweredOut && !ratesOut) continue;
+                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); const bool ratesOut = RatesOut(sentRates, rates);
+                    std::vector<std::pair<int, float>> rpms; Factory::RotationSpeeds(b->id, pl->id, rpms); // (#1311)
+                    std::vector<std::pair<int32_t, int32_t>> speeds = TurningParts(rpms);
+                    auto& sentSpeeds = machineSpeedsSent[{ p.session, { b->id, pl->id } }];
+                    const bool speedsOut = speeds != sentSpeeds;
+                    if (!workOut && !stalledOut && !unpoweredOut && !ratesOut && !speedsOut) continue;
                     MsgMachineStates s; s.body = b->netId; s.plot = pl->id; s.working.assign(parts.begin(), parts.end());
                     s.anvils = anvils; // (#3913) the whole list every time: a client replaces its plot's with it
                     s.stalled.assign(stalled.begin(), stalled.end()); s.unpowered.assign(unpowered.begin(), unpowered.end()); // (#3914) the whole lists every time: a client replaces its plot's with them
                     s.rates = rates; // (#4211) the whole list every time: a client replaces its plot's with it
+                    if (speedsOut) { s.hasSpeeds = true; s.speeds = speeds; sentSpeeds = std::move(speeds); } // (#1311) only when changed: a long shaft line is not resent with each machine
                     SendMsg(conn, s);
                 }
             }
@@ -935,19 +1312,21 @@ namespace {
         StepBeltSync();
     }
     // ---- (#1735 PR 4) Belts replayed on clients: each player's near plots get a snapshot, then every belt step's events ----
-    // (beltsync.h). 10 times a second (two belt steps a message); a snapshot when the plot is new to the player, its layout
+    // (beltsync.h; #3814: the item tubes too). 10 times a second (two belt steps a message); a snapshot when the plot is new to the player, its layout
     // changed (a new epoch), the player fell out of the ring, or its client asked (BeltResync: its replica drifted).
     struct BeltSent { uint64_t netId = 0; uint32_t epoch = 0; int64_t step = -1; size_t lines = 0; bool snap = true; };
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, BeltSent> beltSent; // (session, (body, plot))
     std::map<uint32_t, std::set<int>> beltNamesSent;                                  // session -> item ids it was named
     long long lastBeltSync = 0;
     int beltSnapshots = 0, beltResyncs = 0;
-    std::vector<std::pair<int32_t, std::string>> BeltNames(uint32_t session, const std::vector<BeltLine>* lines, const std::vector<BeltSyncStep>* steps) {
+    std::vector<std::pair<int32_t, std::string>> BeltNames(uint32_t session, const BeltSyncSnapshot* snap, const std::vector<BeltSyncStep>* steps) {
         std::set<int>& known = beltNamesSent[session];
         std::vector<std::pair<int32_t, std::string>> out;
         auto name = [&](int id) { if (known.insert(id).second) out.push_back({ id, Factory::ItemName(id) }); };
-        if (lines) for (const BeltLine& l : *lines) for (const BeltItem& it : l.items) name(it.item);
+        if (snap) for (const BeltLine& l : snap->lines) for (const BeltItem& it : l.items) name(it.item);
+        if (snap) for (const TubeLine& l : snap->tubes) for (const TubePacket& p : l.packets) name(p.item); // (#3814)
         if (steps) for (const BeltSyncStep& s : *steps) for (const auto& ld : s.loads) name(ld.second);
+        if (steps) for (const BeltSyncStep& s : *steps) for (const TubeSyncLoad& ld : s.tubeLoads) name(ld.item);
         return out;
     }
     void StepBeltSync() {
@@ -975,15 +1354,15 @@ namespace {
                     if (Factory::BeltSteps(b->id, pl->id, st.epoch, st.step, 256, m.steps, m.first, m.checksum)) {
                         if (!m.steps.empty()) {
                             st.step = m.first + (int64_t)m.steps.size() - 1;
-                            if (st.lines > 0) { m.names = BeltNames(p.session, nullptr, &m.steps); SendMsg(conn, m); } // (no belts: nothing to replay)
+                            if (st.lines > 0) { m.names = BeltNames(p.session, nullptr, &m.steps); SendMsg(conn, m); } // (no belts or tubes: nothing to replay)
                         }
                     } else st.snap = true; // a new layout, or the player fell out of the ring
                 }
                 if (st.snap) {
                     MsgBeltSnapshot m; m.body = b->netId; m.plot = pl->id;
                     if (Factory::BeltSnapshot(b->id, pl->id, m.snap)) { // (else asked for: ready next cycle)
-                        st.snap = false; st.epoch = m.snap.epoch; st.step = m.snap.step; st.lines = m.snap.lines.size();
-                        m.names = BeltNames(p.session, &m.snap.lines, nullptr);
+                        st.snap = false; st.epoch = m.snap.epoch; st.step = m.snap.step; st.lines = m.snap.lines.size() + m.snap.tubes.size();
+                        m.names = BeltNames(p.session, &m.snap, nullptr);
                         SendMsg(conn, m);
                         ++beltSnapshots;
                     }
@@ -1130,15 +1509,37 @@ namespace {
             OnCacheAction(conn, session, rit->second, *b, *plot, a.part);
             return;
         }
+        if (a.action == kMachineActDrive) { // (#3839) a contraption drive: not a machine
+            if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !IsContraptionDrive(plot->parts[a.part].type)) { refuse("That drive isn't there any more"); return; }
+            OnDriveAction(conn, session, rit->second, *b, *plot, a.part);
+            return;
+        }
+        if (b && b->contraption) { refuse("It is moving: wait until it has landed"); return; } // (#3839)
+        if (a.action == kMachineActCrank) { // (#1311) a hand crank is no machine; repeated while held
+            if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || plot->parts[a.part].type != PartType::HandCrank) return;
+            const Int3 o = plot->parts[a.part].origin;
+            const Vector3 at = plot->toBody({ (o.x + 0.5f) * kCellSize, (o.y + 0.5f) * kCellSize, (o.z + 0.5f) * kCellSize });
+            std::string why;
+            if (ClaimBlocks(session, b, at)) why = ClaimRefusal(b, at);
+            else if (Vector3Distance(at, ReachFeet(rit->second.player, b)) > kMachineReach) why = "That crank is out of reach";
+            if (why.empty()) Factory::Crank(b->id, plot->id, a.part);
+            else if (GetTime() >= crankRefuseAfter[session]) { refuse(why.c_str()); crankRefuseAfter[session] = GetTime() + 3.0; } // (not ten lines a second)
+            return;
+        }
+        // (#1311) a client aiming at a shaft, cog, crank or gauge watches it (6, 7) for its speed and load
+        const bool shaftWatch = plot && a.part >= 0 && a.part < (int)plot->parts.size() && IsRotationPart(plot->parts[a.part].type) && !IsMachine(plot->parts[a.part].type) && (a.action == 6 || a.action == 7);
         // (#2181) a client aiming at a sealed cache watches it (6, 7) for its lock's charge: the factory simulates its lock
         const bool cacheWatch = plot && a.part >= 0 && a.part < (int)plot->parts.size() && plot->parts[a.part].type == PartType::RuinCache && (a.action == 6 || a.action == 7);
-        if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !(IsMachine(plot->parts[a.part].type) || cacheWatch)) { refuse("That machine isn't there any more"); return; }
+        // (#5558) a formed multiblock's controller: watched (6, 7) and given an alternate recipe, nothing else
+        const bool formedCtl = plot && a.part >= 0 && a.part < (int)plot->parts.size() && plot->parts[a.part].type == PartType::MbController
+            && std::binary_search(plot->formed.begin(), plot->formed.end(), a.part) && (a.action == 6 || a.action == 7 || a.action == kMachineActChooseAlt);
+        if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !(IsMachine(plot->parts[a.part].type) || cacheWatch || shaftWatch || formedCtl)) { refuse("That machine isn't there any more"); return; }
         const Factory::MachineKey key{ b->id, plot->id, a.part };
         if (a.action == 7) { machineWatch[session].on = false; return; }
         // Reach: the machine's origin cell from the player (body-local)
         const Int3 c = plot->parts[a.part].origin;
         const Vector3 at = plot->toBody({ (c.x + 1.0f) * kCellSize, (c.y + 1.0f) * kCellSize, (c.z + 1.0f) * kCellSize });
-        if (ClaimBlocks(session, b, at)) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); return; } // (#343) no opening another team's chests and machines
+        if (ClaimBlocks(session, b, at)) { if (!shaftWatch) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); } return; } // (#343) no opening another team's chests and machines
         if (Vector3Distance(at, ReachFeet(rit->second.player, b)) > kMachineReach) { if (a.action != 6) refuse("That machine is out of reach"); return; }
         if (a.action == 6) { // (#1613) a watch moved to another machine: its forge state goes out again at once
             const MachineWatch& old = machineWatch[session];
@@ -1150,6 +1551,8 @@ namespace {
         const PartType type = plot->parts[a.part].type;
         const auto before = AllAmounts(inv);
         ++machineActions;
+        const auto handFed = [&] { SettlementFood_HandInsert(b->id, plot->id, a.part); }; // (#3780) once an insert is queued
+        if (type == PartType::Campfire) Factory::SetCookSpeed(session, (int)std::lround(StatsOf(rit->second)("cook_speed") * 100.0f)); // (#3361)
         switch (a.action) {
             case 1: case 3: case 8: { // one item into the machine (or its fuel slot; 8: one storage slot of a chest, #862)
                 if (!a.data.empty()) { // (#1446 2b) exactly that item with its record: a chest slot, or a machine (the factory refuses all
@@ -1160,24 +1563,30 @@ namespace {
                     const InvSlot one = inv.takeInstance(cell); // (journalled: the client sees it go)
                     if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, one.id, 1, a.slot, session, 0, one.data);
                     else Factory::Insert(b->id, plot->id, a.part, one.id, 1, session, 0, one.data);
+                    handFed();
                     break;
                 }
                 const int n = std::min<int>(a.count, inv.count(a.item));
                 const std::vector<std::string> fuels = a.action == 3 ? Factory::FuelsOf(type) : std::vector<std::string>{};
                 // (#1427 L7c) an assembler may be set to disassemble: the factory checks its mode and gives back what it refuses
                 const bool takes = a.action == 3 ? std::find(fuels.begin(), fuels.end(), a.item) != fuels.end() : Factory::Accepts(type, a.item) || Factory::Accepts(type, a.item, 1);
-                if (n <= 0 || !takes) { refuse("It doesn't take that"); return; }
-                inv.remove(a.item, n);
+                // (#1324) a fraction more, into a chest only, and only if the player has it
+                const int centi = a.action != 3 && type == PartType::Chest && llround(inv.amount(a.item) * 100.0) >= n * 100LL + a.centi ? a.centi : 0;
+                if ((n <= 0 && centi <= 0) || !takes) { refuse("It doesn't take that"); return; }
+                const int64_t fresh = inv.freshOfAmount(a.item, n + centi / 100.0); // (#3906, #6748) the cells removeAmount takes
+                inv.removeAmount(a.item, n + centi / 100.0);
                 if (a.action == 3) Factory::InsertFuel(b->id, plot->id, a.part, a.item, n, session);
-                else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session);
-                else Factory::Insert(b->id, plot->id, a.part, a.item, n, session);
+                else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session, centi, {}, fresh);
+                else Factory::Insert(b->id, plot->id, a.part, a.item, n, session, centi, {}, fresh);
+                if (a.action != 3) handFed();
                 break;
             }
             case 2: { // everything it takes (I): not tools; a chest not what is on the hotbar (as the local I)
                 const auto all = inv.all();
                 for (const auto& [item, n] : all) {
                     if (n <= 0 || !Factory::Accepts(type, item) || KindOf(item) == ItemKind::Tool) continue;
-                    if (inv.remove(item, n)) Factory::Insert(b->id, plot->id, a.part, item, n, session);
+                    const int64_t fresh = inv.freshOf(item); // (#3906)
+                    if (inv.remove(item, n)) { Factory::Insert(b->id, plot->id, a.part, item, n, session, 0, {}, fresh); handFed(); }
                 }
                 break;
             }
@@ -1192,14 +1601,14 @@ namespace {
                 break;
             case 10: // (#1103) light (count 1) or put out a campfire
                 if (type != PartType::Campfire) { refuse("Only a campfire lights that way"); return; }
-                Factory::SetFire(b->id, plot->id, a.part, a.count != 0);
+                Factory::SetFire(b->id, plot->id, a.part, a.count != 0, session);
                 break;
             case kMachineActChooseAlt: // (#2072) an alternate recipe the requester's team has from a ruin cache ("" none)
                 if (!a.item.empty() && !Caches_TeamHasAlt(TeamOfSession(session), a.item)) { refuse("Your team hasn't found that recipe"); return; }
                 if (!Factory::SetAlt(b->id, plot->id, a.part, a.item)) { refuse("That machine has no such recipe"); return; }
                 break;
-            case kMachineActAssemblerMode: // (#1271 L6c) an assembler's mode: 0 assembles, 1 disassembles
-                if (type != PartType::LvAssembler) { refuse("Only an assembler switches that way"); return; }
+            case kMachineActAssemblerMode: // (#1271 L6c, #5678) a mode-switch part's mode: assembler 0/1, anvil repair / re-forge
+                if (!PartHasModeSwitch(type)) { refuse("Only a mode-switch part switches that way"); return; }
                 Factory::SetMode(b->id, plot->id, a.part, a.count != 0 ? 1 : 0);
                 break;
             case kMachineActPickRecipe: { // (#1271 L6c) a machine's recipe pick ("" any): only an output one of its recipes makes
@@ -1258,10 +1667,7 @@ namespace {
             const Vector3 feet = ReachFeet(rit->second.player, b);
             nearBody = feet.x < 1e30f;
             dist = nearBody ? Vector3Distance(at, feet) : 1e9f;
-            const MachineView v = Factory::View(b->id, plot->id, a.part);
-            job = v.output.substr(0, v.output.find(' ')); // the job the anvil works on, as the player's own gate reads it (buildtool.cpp)
-            if (job.empty()) job = v.pick;
-            if (job.empty()) for (const auto& sl : v.inSlots) if (!sl.first.empty()) { job = sl.first; break; }
+            job = Factory::AnvilJobItem(b->id, plot->id, a.part); // the job the anvil works on, as the player's own gate reads it (buildtool.cpp)
             held = HeldItem(session);
             heldData = RemoteHeldData(session, held); // the held copy's record, as the shots and spells read it
         }
@@ -1392,7 +1798,7 @@ namespace {
             rm.lastFellAt = SimTime();
             PlantDrops drops = TerrainTool_PlantDrops(*b, pl);
             TerrainTool_ScalePlantDrops(drops, pl, StatsOf(rm)); // (#920) the player's Woodcutting and Foraging perks
-            for (const auto& [item, n] : drops.items) rm.inventory.add(item, n);
+            for (const auto& [item, n] : drops.items) rm.inventory.pickUp(item, n); // (#5637)
             const double when = WorldTime();
             b->trees->remove(a.plant, when);
             plantsSeen[b->id] = b->trees->removalsShared(); // (sent here, with who felled it)
@@ -1518,19 +1924,20 @@ namespace {
         }
     }
     uint32_t ConnOf(uint32_t session); // (below)
-    // (#3685) The parry-window widening a remote defender gets: from its connection's measured ping (ms, round trip,
+    // (#3685) How long a remote defender's parryable hit is held: from its connection's measured ping (ms, round trip,
     // GameNetworkingSockets). 0 when there is no connection or the ping is unknown (a unit test, or a stub build).
-    float Host_ParryWidenFor(uint32_t session) {
+    int testPingMs = -1; // (#3685 tests) Host_TestSetPing
+    float Host_ParryHoldFor(uint32_t session) {
+        if (testPingMs >= 0) return Combat_ParryHoldSec(testPingMs);
         const uint32_t c = ConnOf(session);
         NetQueueStatus q;
         if (!c || !Net_QueueStatus(c, q)) return 0.0f;
-        return Combat_ParryWidenSec(q.pingMs);
+        return Combat_ParryHoldSec(q.pingMs);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
     int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
     int gearBenchActs = 0, gearBenchRefused = 0; // (#3353 tests)
-    static TraderRecord gTradeStock; static bool gTradeStockLoaded = false; // (#4032) the trader the host validates against: the stand-in stock file, loaded on the first request
     int armourActs = 0, armourRefused = 0; // (#3345 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
@@ -1558,6 +1965,62 @@ namespace {
     }
     static void MagicMarkSent(Remote& rm) { rm.magicSeen = rm.magic; rm.potionsSeen = rm.potions; rm.magicSynced = true; }
     int magicStatesSent = 0; // (#2400 tests)
+    // (#3808) The body-local centres of a plot's placed AnchorStone parts; other part types never anchor the grid.
+    static std::vector<Vector3> LeyGrid_StoneLocals(const Plot& plot) {
+        std::vector<Vector3> locals;
+        for (const Part& part : plot.parts) {
+            if (part.type != PartType::AnchorStone) continue;
+            const Int3 o = part.origin;
+            locals.push_back(plot.toBody({ (o.x + 0.5f) * kCellSize, (o.y + 0.5f) * kCellSize, (o.z + 0.5f) * kCellSize }));
+        }
+        return locals;
+    }
+    // (#3808) The host alone rebuilds the ley grid from placed AnchorStones, every tick, so place, mining, explosion and a
+    // loaded world all reach it; clients only receive MsgLeyGrid. The state is rebuilt (stored) even with no joined peers.
+    std::map<uint64_t, std::vector<Vector3>> leyGridSeen; // body id -> stone locals at the last scan
+    std::map<uint64_t, uint32_t> leyAnchorsSent; // body id -> anchor count last reported to the factory (#3794)
+    // (#3794) Report a body's anchor count to the factory, only when it changed since the last report.
+    void ReportLeyAnchorCount(uint64_t body, uint32_t count, std::map<uint64_t, uint32_t>& sent) {
+        if (count == sent[body]) return;
+        sent[body] = count;
+        Factory::SetLeyAnchors(body, count);
+    }
+    void SendLeyGridChanges(Scene& world) {
+        (void)world; // the scan walks Planetoid::All(); the world argument keeps the call sites uniform
+        { // (#3794) a reset/solo world drops bodies: forget their seen/sent state so a re-scan re-sends anchor counts
+            std::vector<uint64_t> live;
+            for (Planetoid* b : Planetoid::All()) live.push_back(b->id);
+            for (auto it = leyGridSeen.begin(); it != leyGridSeen.end();) { if (std::find(live.begin(), live.end(), it->first) == live.end()) it = leyGridSeen.erase(it); else ++it; }
+            for (auto it = leyAnchorsSent.begin(); it != leyAnchorsSent.end();) { if (std::find(live.begin(), live.end(), it->first) == live.end()) it = leyAnchorsSent.erase(it); else ++it; }
+        }
+        for (Planetoid* b : Planetoid::All()) {
+            std::vector<Vector3> locals; // no plots: an empty stone list, so a reset body rebuilds to zero
+            if (b->plots) for (const auto& plot : b->plots->plots) { const std::vector<Vector3> plotLocals = LeyGrid_StoneLocals(*plot); locals.insert(locals.end(), plotLocals.begin(), plotLocals.end()); }
+            const ManaField* f = Magic_FieldFor(*b);
+            if (!f) continue; // no field: no rebuild, no send
+            const bool changed = leyGridSeen[b->id] != locals;
+            if (changed) {
+                leyGridSeen[b->id] = locals;
+                const LeyGridState s = LeyGrid_Rebuild(b->id, *f, locals);
+                ReportLeyAnchorCount(b->id, s.anchorCount, leyAnchorsSent); // (#3794) queued, no simMutex per frame; only when the count changes
+                bool anyJoined = false;
+                for (const auto& [conn, p] : peers) if (p.joined) { anyJoined = true; break; }
+                if (anyJoined) SendToJoined(MsgLeyGrid{ b->id, s.permille, s.anchorCount });
+            }
+        }
+    }
+    // (#6727) A joiner's snapshot: one MsgLeyGrid per scanned body, from the stored state, whether or not it changed
+    // since the last tick scan. The SyncDone site sends these to that connection only.
+    std::vector<MsgLeyGrid> LeyGrid_SnapshotMessages() {
+        std::vector<MsgLeyGrid> out;
+        for (const auto& [body, locals] : leyGridSeen) {
+            (void)locals;
+            const LeyGridState s = LeyGrid_Get(body);
+            out.push_back(MsgLeyGrid{ body, s.permille, s.anchorCount });
+        }
+        return out;
+    }
+
     // (#2400) Each player's magic state, to that player, when it changed other than by drift: at most every second (the join at once).
     void SendMagic() {
         for (const auto& [conn, p] : peers) {
@@ -1637,7 +2100,39 @@ namespace {
         const bool done = Ritual_Perform(by, id, asSite.empty() ? site : asSite, precision, why);
         if (done || why == "backlash") r.magicSentAt = -1e9;
         if (done) TeamEvent(session, "count", "arcane_ritual");
+        if (done) { ResearchGate_SelectTeam(TeamOfSession(session)); ResearchGate_MarkRite(id); ResearchGate_SelectTeam(0); }
         return done;
+    }
+    // (#5327) A joined player's research-table spend, validated here: the server's copy of the team page, the item's
+    // aspects and the count, and a research table within 6.0f m of the player. False, nothing changed, on any refusal.
+    static bool Host_SpendItem(Scene& world, uint32_t session, Remote& r, const std::string& item) {
+        (void)world;
+        if (r.survival.dead) return false;
+        if (Tome_Pages().empty()) Tome_Load();
+        const int team = TeamOfSession(session);
+        if (!team) return false;
+        if (!Tome_Team(team).Has("research_table")) return false;
+        if (!Aspects_Of("item:" + item)) return false;
+        if (r.inventory.count(item) <= 0) return false;
+        uint64_t body = 0; Vector3 local{}; double scale = 1.0;
+        if (!RemoteLocal(r, body, local, scale)) return false;
+        const Planetoid* b = Planetoid::findNet(body);
+        if (!b || !b->plots) return false;
+        bool nearTable = false;
+        for (const auto& plot : b->plots->plots) {
+            for (const Part& part : plot->parts) {
+                if (part.type != PartType::ResearchTable) continue;
+                const Int3 c = part.origin;
+                const Vector3 at = plot->toBody({ (c.x + 1) * kCellSize, (c.y + 1) * kCellSize, (c.z + 1) * kCellSize });
+                if (Vector3Distance(at, local) <= 6.0f) nearTable = true;
+            }
+        }
+        if (!nearTable) return false;
+        const std::map<std::string, double> before{ { item, r.inventory.amount(item) } };
+        if (!Tome_SpendItem(Tome_Team(team), r.magic, r.inventory, item)) return false;
+        if (const uint32_t conn = ConnOf(session)) SendInventoryDeltas(conn, r.inventory, before);
+        r.magicSentAt = -1e9;
+        return true;
     }
     // (#5443) A joined player's glyph, judged here: the reading (and so the precision) is the server's own, then the
     // host's rules on the server's copy of the player. def: the rite it named, if any (before: its reagents as they
@@ -1664,7 +2159,7 @@ namespace {
         text = done ? def->name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you")
                                                                  : (def ? def->name : std::string("Glyph")) + ": " + why;
         // Forbidden magic is this caster's (#3799), never the host's.
-        if (done && Glyph_ReportIfDrawnOnLiving(world, r.magic, *b, DVec3(local), NetId_Make(NetKind::Player, session), Potion_DayOn(b),
+        if (done && Glyph_ReportIfDrawnOnLiving(world, r.magic, r.survival.health, *b, DVec3(local), NetId_Make(NetKind::Player, session), Potion_DayOn(b),
                                                 (g.verb.empty() ? 0 : 1) + (int)g.modifiers.size(), false)) {
             TeamEvent(session, "count", "forbidden_cast");
             text += ". The glyph bites into living flesh";
@@ -1680,6 +2175,21 @@ namespace {
         it->second.skillsDirty = true;
         if (ups > 0) it->second.skillsSentAt = -1e9;
         TeamXp(session, event, n);
+    }
+    // (#3361) A remote machine place pays engineering XP unless a removal of the same type armed a credit in the
+    // SkillState (saved with the record); a creative placement neither pays nor spends a credit.
+    void RemoteMachinePlace(uint32_t session, int partType) {
+        auto it = remotes.find(session);
+        if (it == remotes.end() || it->second.creative) return;
+        if (Skills_MachinePlacePays(it->second.skills, partType)) RemoteXp(session, "machine_place");
+        else it->second.skillsDirty = true;
+    }
+    // (#3361) A remote machine removal notes the removal in the SkillState (arming the next place's anti-farm credit); creative earns none.
+    void RemoteNoteMachineRemoved(uint32_t session, int partType) {
+        auto it = remotes.find(session);
+        if (it == remotes.end() || it->second.creative) return;
+        Skills_NoteMachineRemoved(it->second.skills, partType);
+        it->second.skillsDirty = true;
     }
     // (#920, the user's answer on #167) Teammates near the earner get a share of the XP (Skills_TeamShare: 10%, within
     // teamXpRange). n: the earner's event count after the anti-farming share.
@@ -1722,9 +2232,81 @@ namespace {
         m.outcome = (dr.parried ? 1 : 0) | (dr.dodged ? 2 : 0) | (dr.blocked ? 4 : 0); // 1 parried, 2 dodged, 4 blocked
         m.hitFx = (dr.parried || dr.dodged) ? 3 : (dr.blocked ? 2 : 1);
         m.shot = e.shot; // (#3907) which shot, for the victim's caption
+        m.stagger = dr.staggered ? 1 : 0; // (#5840) this hit broke the victim's poise: the client staggers too
         const float len = Vector3Length(pushDelta);
         if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
         return m;
+    }
+    // (#337) The server's copy of a remote player takes a hit (seenAt: Combat_DamageFor's); its client gets the hit's feel.
+    RemoteHit ApplyRemoteHit(uint32_t session, const DamageEvent& e, double seenAt, const StrikeDefence* atStrike = nullptr) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return RemoteHit{};
+        Player& pl = rit->second.player;
+        const Vector3 pushBefore = pl.pendingPush;
+        const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, seenAt, atStrike); // (#337; #3433: the remote's perks)
+        const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) the shove this hit added
+        RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
+        if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
+        for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
+        const uint32_t conn = ConnOf(session);
+        if (!conn || !pl.nearest) return rh;
+        MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
+        m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
+        m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
+        rit->second.staggersSent = rit->second.survival.poise.staggers; // (#5840) StepRemotes must not resend this stagger
+        SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
+        ++animalBites;
+        return rh;
+    }
+    // (#3685) A remote's parryable hits wait here until their defender saw them (strike + Host_ParryHoldFor), so a press
+    // on time on its screen counts. The source is kept body-local: the planet turns meanwhile.
+    struct HeldHit { uint32_t session; DamageEvent e; uint64_t body; DVec3 local; double due; StrikeDefence atStrike; };
+    std::vector<HeldHit> heldHits;
+    // (#2643) A player not stepped this frame lags the turning planet: judge the facing from the anchored feet.
+    void AnchorFeet(Remote& r, const Planetoid* b) {
+        uint64_t body = 0; Vector3 feet{}; double scale = 1.0;
+        if (b && RemoteLocal(r, body, feet, scale) && body == b->netId) r.player.position = b->toWorldD(DVec3(feet));
+    }
+    void HoldRemoteHit(uint32_t session, const DamageEvent& e, const Planetoid* b, double due) {
+        StrikeDefence atStrike;
+        if (auto rit = remotes.find(session); rit != remotes.end()) {
+            const DVec3 keep = rit->second.player.position;
+            AnchorFeet(rit->second, b);
+            atStrike = Combat_DefenceNow(rit->second.survival, rit->second.player, e);
+            rit->second.player.position = keep;
+        }
+        heldHits.push_back({ session, e, b ? b->netId : 0, b ? b->toLocalD(e.source) : DVec3{}, due, atStrike });
+    }
+    // Those due by `now`; dropping != 0: all of that session's at once (it is leaving: no dodging a blow by disconnecting).
+    // A dead defender's are dropped. A creature that died or despawned since still landed its blow; only its own side is skipped.
+    void ResolveHeldHits(double now, uint32_t dropping = 0) {
+        for (size_t i = 0; i < heldHits.size();) {
+            if (dropping ? heldHits[i].session != dropping : heldHits[i].due > now + 1e-9) { ++i; continue; }
+            HeldHit h = heldHits[i];
+            heldHits.erase(heldHits.begin() + i);
+            auto rit = remotes.find(h.session);
+            if (rit == remotes.end() || rit->second.survival.dead) continue;
+            Player& pl = rit->second.player;
+            const DVec3 keep = pl.position;
+            if (h.body) {
+                const Planetoid* b = Planetoid::findNet(h.body);
+                if (!b) continue; // that body is gone
+                h.e.source = b->toWorldD(h.local);
+                AnchorFeet(rit->second, b);
+            }
+            const RemoteHit rh = ApplyRemoteHit(h.session, h.e, h.due, &h.atStrike);
+            pl.position = keep;
+            if (h.e.creatureStrike) Animals_NoteRemoteStrike(h.e.sourceId, rh, h.e.amount);
+        }
+    }
+    // A creature's strike at a joined player: judged now, or held for its parry (the outcome then not known yet).
+    RemoteHit RemoteStrike(uint32_t session, const DamageEvent& e) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return RemoteHit{};
+        const float hold = Combat4_On() && e.parryable && e.hasSource && e.kind != DamageKind::Other ? Host_ParryHoldFor(session) : 0.0f;
+        if (hold <= 0.0f) return ApplyRemoteHit(session, e, -1.0);
+        HoldRemoteHit(session, e, rit->second.player.nearest, SimTime() + hold);
+        return RemoteHit{}; // (#3685) not known yet
     }
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
@@ -1782,25 +2364,7 @@ namespace {
                 else { DamageEvent e; e.amount = 10.0f; Animals_HitEvent(i, e); if (Animals_FindNet(net) < 0) { fell = true; printf("host: creature: fell (bites on players %d)\n", animalBites); } else printf("host: creature: health %.0f\n", Animals_HealthOf(i)); }
             }
         }
-        if (!gAnimalDamageRemote) gAnimalDamageRemote = [](uint32_t session, const DamageEvent& e) -> RemoteHit {
-            auto rit = remotes.find(session);
-            if (rit == remotes.end()) return RemoteHit{};
-            Player& pl = rit->second.player;
-            const Vector3 pushBefore = pl.pendingPush;
-            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, Host_ParryWidenFor(session)); // (#337; #3433: the remote's perks; #3685: latency-fair parry)
-            const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) the shove this hit added
-            RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
-            if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
-            for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
-            const uint32_t conn = ConnOf(session);
-            if (!conn || !pl.nearest) return rh;
-            MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
-            m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
-            m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
-            SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
-            ++animalBites;
-            return rh;
-        };
+        if (!gAnimalDamageRemote) gAnimalDamageRemote = RemoteStrike;
         if (!gAnimalMissRemote) gAnimalMissRemote = [](uint32_t session, uint64_t creature, const DVec3& source) { // (#3907) hitFx 4: a caption only
             auto rit = remotes.find(session);
             const uint32_t conn = ConnOf(session);
@@ -1812,6 +2376,15 @@ namespace {
         if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
         if (!gAnimalKillInsight) gAnimalKillInsight = [](uint32_t session, int tier) { // (#3666)
             if (const int team = TeamOfSession(session)) Research_AddInsight(Research_Team(team), tier * kInsightPerKillTier);
+        };
+        if (!gAnimalKillMilestone) gAnimalKillMilestone = [](uint32_t session, const std::string& species, bool hostile) { // (#3770)
+            const int team = TeamOfSession(session);
+            if (!team) return;
+            std::vector<std::string> done;
+            ResearchGate_SelectTeam(team);
+            ResearchGate_MarkKill(species, hostile, &done);
+            ResearchGate_SelectTeam(0);
+            if (const uint32_t conn = ConnOf(session)) for (const std::string& line : done) SendMsg(conn, MsgChat{ 0, line }); // as kMachineActHandIn (:1597)
         };
         if (!gAnimalGearCredit) gAnimalGearCredit = [](uint32_t session, const InvSlot& s) { return GiveGear(session, s); }; // (#3421)
         if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
@@ -1843,11 +2416,21 @@ namespace {
         Remote& rm = rit->second;
         std::map<std::string, double> before;
         for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
+        for (const InvSlot& s : gear) if (!s.hasData()) before.emplace(s.id, rm.inventory.amount(s.id));
         std::string got;
         std::vector<InvSlot> spill; // (#5294) what did not fit, a thief's returned goods among it
         for (const auto& [item, n] : drops) {
-            if (const double left = rm.inventory.addAmount(item, n); left > 0.0) spill.push_back(InvSlot{ item, (int64_t)llround(left * 100.0) });
-            got += TextFormat(" +%d %s", n, item.c_str());
+            const double take = rm.inventory.wanted(item, n); // (#5637) loot the player's rules leave is not created
+            if (take <= 0.0) continue;
+            if (const double left = rm.inventory.addAmount(item, take); left > 0.0) spill.push_back(InvSlot{ item, (int64_t)llround(left * 100.0) });
+            got += TextFormat(" +%g %s", take, item.c_str());
+        }
+        for (const InvSlot& s : gear) { // (#5637) a thief's returned plain goods: the player's own, so no pickup rule applies
+            if (s.hasData()) continue;
+            const double n = s.centi / 100.0;
+            const double left = rm.inventory.addAmount(s.id, n, s.heat, true, s.freshLeft);
+            if (left > 0.0) { InvSlot rest = s; rest.centi = (int64_t)llround(left * 100.0); spill.push_back(rest); }
+            got += TextFormat(" +%g %s", n, s.id.c_str());
         }
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
         // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
@@ -1858,10 +2441,29 @@ namespace {
             if (!b || !DropOverflowGear(b->name, at.local, who, s))
                 if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
         };
-        for (const InvSlot& s : gear) GiveGear(session, s);
+        for (const InvSlot& s : gear) if (s.hasData()) GiveGear(session, s);
         for (const InvSlot& s : spill) setDown(s);
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
         return true;
+    }
+    // (#3391) What a joined player's hit is about to do, read before it lands (a kill removes the creature).
+    MsgHitResult HitResultOf(uint32_t session, int i, const DamageEvent& e, uint8_t source) {
+        MsgHitResult m;
+        auto rit = remotes.find(session);
+        const Planetoid* b = rit == remotes.end() ? nullptr : rit->second.player.nearest;
+        m.netId = Animals_NetId(i);
+        if (b && Animals_Body(i) == b->name) m.body = b->netId; // (another body: no number to place, the amount still goes)
+        m.pos = DVec3(Animals_CentreOf(i));
+        m.type = (uint8_t)e.type;
+        m.extraType = (uint8_t)e.extraType;
+        m.source = source;
+        m.flags = (uint8_t)((e.crit ? kNetHitCrit : 0) | (Animals_Resists(i, e) ? kNetHitResisted : 0));
+        return m;
+    }
+    // (#3391) ... and what it dealt, to the attacking client only. A dealt 0 is sent as 0.
+    void SendHitResult(uint32_t session, MsgHitResult m, const DamageEvent& e, float dealt) {
+        DamageNumbers_Split(dealt, e.amount, e.extraAmount, m.dealt, m.extraDealt); // the split a solo hit's number shows
+        if (const uint32_t conn = ConnOf(session)) SendMsg(conn, m);
     }
     void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()) { // flags (#1509): 1 heavy, 2 from behind
         auto rit = remotes.find(session);
@@ -1898,6 +2500,7 @@ namespace {
         // request yet (a protocol change).
         DamageEvent ev = Weapon_HitEvent(held, heldData, (flags & 1) != 0, (flags & 2) != 0, SkillPlay_CritStatsOf(rit->second.skills, held, false, CritStats{})); // (#1509) heavy, from behind (the client's word: its own swing and aim)
         SkillPlay_ApplyMeleePerks(rit->second.skills, held, ev); // (#3433) the held weapon's perks: damage, poise, back-hit
+        SkillPlay_ApplyRiposte(rit->second.skills, rit->second.survival, held, ev); // (#3362) their first blade hit after a parry
         // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
         const std::string speciesId = Animals_SpeciesOf(i).first;
         const bool elite = Animals_EliteOf(i) != 0;
@@ -1909,7 +2512,10 @@ namespace {
         std::vector<InvSlot> gear;
         ++animalHits;
         float dealt = 0.0f;
+        const MsgHitResult hr = HitResultOf(session, i, ev, kNetHitMelee); // (#3391)
         const bool fell = Animals_HitNetEvent(netId, ev, drops, false, &dealt, session, Skills_CombatLevel(rit->second.skills), &gear);
+        if (b) Noise_Emit(b->id, at, NoiseTune::kHit, Animals_Clock(), kPlayerSource | session); // (#3690) a joined player's hit raises menace, as the local player's does in animals.cpp MeleeFrame (b is player.nearest; `body` above is its NetId)
+        SendHitResult(session, hr, ev, dealt);
         if (fell) CreditKill(session, netId, drops, gear);
         // (#3433) the hit pays the held weapon's skill into this player's SkillState (#3477: the kill too - it pays the rest of the fight)
         for (const SkillXpEvent& xp : SkillPlay_HitEvents(false, held, Weapon_BaseDamage(held, heldData), maxHp, fell, speciesId, elite, dealt, hpBefore, &paid))
@@ -2090,10 +2696,31 @@ namespace {
         Send(conn, w);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m) { NetWriter w; NetWrite(w, m); Send(conn, w); }
-    static void SendArmourWorn(uint32_t conn, const ArmourWorn& worn) { // (#3345)
+    static MsgPickupRules PickupRulesMsg(const PickupFilter& f) { // (#5637)
+        MsgPickupRules m;
+        for (const auto& [item, n] : f.keepUpTo) m.rules.emplace_back(item, (uint32_t)std::min(n, 1000000));
+        return m;
+    }
+    static void SetPickupRules(PickupFilter& f, const MsgPickupRules& m) { // (#5637) a client's whole set; unknown items are dropped
+        f.clear();
+        for (const auto& [item, n] : m.rules) if (itemDB.find(item)) f.keep(item, (int)n);
+    }
+    void SendArmourWorn(uint32_t conn, Remote& r) { // (#3345)
         MsgArmourWorn m;
-        for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = worn.id[i]; m.data[i] = worn.data[i]; }
+        for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = r.survival.worn.id[i]; m.data[i] = r.survival.worn.data[i]; }
         SendMsg(conn, m);
+        r.armourSent = r.survival.worn;
+    }
+    // (#5914) Hits wear the server's copy of the worn armour: each player whose set changed gets it again.
+    void SendArmourWear() {
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            if (rit == remotes.end()) continue;
+            const ArmourWorn& now = rit->second.survival.worn;
+            const ArmourWorn& sent = rit->second.armourSent;
+            if (!std::equal(std::begin(now.data), std::end(now.data), std::begin(sent.data)) || !std::equal(std::begin(now.id), std::end(now.id), std::begin(sent.id))) SendArmourWorn(conn, rit->second);
+        }
     }
     std::string BuildCommit() { return Build_CommitOf(kGameVersion); } // (#1906)
 
@@ -2102,14 +2729,14 @@ namespace {
     // a handful of names, and a client never has to merge).
     void SendRoster() {
         MsgRoster r;
-        for (const Session& s : sessions) if (s.online) r.players.push_back({ s.id, s.name });
+        for (const Session& s : sessions) if (s.online) r.players.push_back(RosterEntryFor(s.id, s.name, s.uuid));
         SendToJoined(r);
     }
 
     void ForgetSync(uint32_t conn); // (below, with the join sync)
     bool BakeOffer(const Scene& world, uint64_t& hash, uint64_t& bytes); // (#998, below, with the join sync)
     bool SaveRecord(uint32_t session); // (#346, below)
-    void StartSync(Scene& world, uint32_t conn, uint32_t session);
+    void StartSync(Scene& world, uint32_t conn, uint32_t session, bool terrainOnly = false);
     void Drop(uint32_t conn, NetBye why) {
         auto it = peers.find(conn);
         if (it == peers.end()) return;
@@ -2127,6 +2754,8 @@ namespace {
         deltas.erase(conn);    // (#769) its snapshot bases
         animalsSent.erase(conn); // (#334) the animals it was sent
         forgeSent.erase(session); machineWatch.erase(session); // (#1613) a rejoin watches afresh and is sent the anvil's session again
+        ForgetMachinesSent(session); // (#1311) a rejoin (same session id) has lost its machine states: told them again
+        ForgetSession(chestViewSent, session); claimInside.erase(session); // (#854, #343) and its chest views and the claim it stands in
         peers.erase(it);
         Net_Close(conn);
         // (#346) their record written, and the player gone from the world until they come back (unless the session is
@@ -2136,10 +2765,12 @@ namespace {
         if (wasJoined && offline) {
             if (auto rit = remotes.find(session); rit != remotes.end() && !rit->second.tilesAlone.empty())
                 printf("host: session %u revealed %zu map tiles itself; its team explored %.0f\n", session, rit->second.tilesAlone.size(), TeamQuests_Explored(TeamOfSession(session)));
+            ResolveHeldHits(SimTime(), session); // (#3685)
             SaveRecord(session); remotes.erase(session);
             for (auto it = lastAnimalHit.begin(); it != lastAnimalHit.end();) // (#3433) its cooldowns go too
                 if (it->first.first == session) it = lastAnimalHit.erase(it); else ++it;
             SpellHost_Drop(session); // (#2597) its deck and wind-up; its live casts run out, a refund to it is dropped
+            if (why != NetBye::ServerClosed) for (const Session& s : sessions) if (s.id == session) SendToJoined(MsgChat{ 0, s.name + " left the game" }); // (#2359)
         }
         if (wasJoined) SendRoster(); // the others see them go
     }
@@ -2190,12 +2821,14 @@ namespace {
             SendInventoryDeltas(conn, rm.inventory, before);
             for (const InvSlot& c : rm.inventory.grid()) // (#1446) and each item with its own record, one by one
                 if (!c.empty() && c.hasData()) SendMsg(conn, MsgInventoryDelta{ c.id, 1.0, c.data, {} });
+            SendMsg(conn, InvLayoutOf(rm.inventory)); // (#6929) and the whole layout, cell by cell
         }
         rm.record.uuid = s.uuid; rm.record.name = s.name;
         if (rm.record.firstSeen <= 0.0) rm.record.firstSeen = (double)time(nullptr);
         rm.joinedAt = GetTime();
         Teams_Join(s.uuid, s.name, 0); // a team of one to start with (#604 forms bigger ones)
-        HostLog("%s (%s): %s", s.name.c_str(), s.uuid.c_str(), loaded ? "their record loaded" : "a new player");
+        HostLog("%s (%s): %s", s.name.c_str(), PlayerPublicId(s.uuid).c_str(), // (#3134) never the uuid: the host player reads this
+                loaded ? "their record loaded" : "a new player");
         return loaded;
     }
     bool SaveRecord(uint32_t session) {
@@ -2220,6 +2853,13 @@ namespace {
     constexpr int kMaxTeam = 8;
     constexpr double kInviteSeconds = 120.0;
     const Session* SessionOfUuid(const std::string& uuid) { for (const Session& s : sessions) if (s.uuid == uuid && s.online) return &s; return nullptr; }
+    // (#2358) a member's health when online: a joined session's remote, or a listen host's own player (no session,
+    // its health is the local survival). A dedicated (headless) host has no local player.
+    bool OnlineMemberHealth(const std::string& uuid, float& health) {
+        if (const Session* o = SessionOfUuid(uuid)) { auto it = remotes.find(o->id); health = it != remotes.end() ? it->second.survival.health : 0.0f; return true; }
+        if (!Headless() && uuid == PlayerId_Local()) { health = LocalSession().survival.health; return true; }
+        return false;
+    }
     const Session* OnlineNamed(const std::string& name) { for (const Session& s : sessions) if (s.online && SameName(s.name, name)) return &s; return nullptr; }
     std::string NameOfUuid(const std::string& uuid) {
         for (const Session& s : sessions) if (s.uuid == uuid) return s.name;
@@ -2248,7 +2888,7 @@ namespace {
             for (const std::string& u : t->members) {
                 MsgTeamState::Member x;
                 x.name = NameOfUuid(u); x.owner = u == owner; x.you = u == s.uuid;
-                if (const Session* o = SessionOfUuid(u)) { x.online = true; x.session = o->id; auto it = remotes.find(o->id); x.health = it != remotes.end() ? it->second.survival.health : 0.0f; }
+                if (OnlineMemberHealth(u, x.health)) { x.online = true; if (const Session* o = SessionOfUuid(u)) x.session = o->id; }
                 else x.lastSeen = SecondsSinceRecord(u); // (#828) their record is written when they leave
                 m.members.push_back(x);
             }
@@ -2300,7 +2940,7 @@ namespace {
         TeamRecord* team = Teams_Find(mine);
         const bool owner = team && Teams_OwnerOf(mine) == me->uuid;
         if (teamChat) {
-            const std::string said = text.substr(3);
+            const std::string said = TextSafe_FilterProfanity(text.substr(3)); // (#3105) CleanChat leaves "/" lines unfiltered
             if (!said.empty()) TellTeam(mine, "[team] " + me->name + ": " + said);
             return true;
         }
@@ -2364,7 +3004,6 @@ namespace {
     // ---- Land claims (#343): a team's claims protect what's inside from other teams (ops may); /claim, /unclaim ----
     int claimsRefused = 0, claimsMade = 0;
     double nextClaimStep = 0.0;
-    std::unordered_map<uint32_t, uint32_t> claimInside; // by session: the claim it stood in at the last step (enter/leave lines)
     int TeamOfName(const std::string& name) { // (#343) a player online or on record
         for (const Session& s : sessions) if (SameName(s.name, name)) return Teams_Of(s.uuid);
         for (const PlayerRecordMeta& m : PlayerRecord_List()) if (SameName(m.name, name)) return Teams_Of(m.uuid);
@@ -2513,12 +3152,16 @@ namespace {
     // (loopback is counted too when RAYLIBGAME_MAX_PER_ADDRESS is set: the tests check the limit on one machine)
     bool Loopback(const std::string& host) { if (getenv("RAYLIBGAME_MAX_PER_ADDRESS")) return false; return host.empty() || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.rfind("[::ffff:127.", 0) == 0; }
     void OnHello(Scene& world, uint32_t conn, const MsgHello& h) {
-        if (h.protocol != kNetProtocol) { Refuse(conn, NetReject::Protocol, TextFormat("server %u, client %u", kNetProtocol, h.protocol)); return; }
+        if (h.protocol != kNetProtocol) { Refuse(conn, NetReject::Protocol, NetProtocolRefusalText(kNetProtocol, h.protocol)); return; }
         if (!h.build.empty() && !Build_SameCommit(Build_CommitOf(h.build), BuildCommit())) { // (#1906) e5f5f13 == e5f5f132
             Refuse(conn, NetReject::Build, "server " + BuildCommit() + ", client " + h.build); return;
         }
         if (!password.empty() && h.password != password) { Refuse(conn, NetReject::Password, ""); return; }
-        Contraption_PutBack(world); // (#3839) no client is told of a lifted body: its parts are back before the join sync
+        if (!WorldFingerprint_Ready()) { // (#2824) the Welcome would hold the main thread for them
+            static int early = 0; // tests: the second early Hello gets no answer, the client must still retry
+            if (getenv("RAYLIBGAME_TEST_STARTING_SILENT") && ++early == 2) { printf("server: test: a Hello left unanswered\n"); return; }
+            Refuse(conn, NetReject::Starting, ""); return;
+        }
         // (#349) a name is 1-24 bytes, no control characters, no leading or trailing space (it goes into logs, the audit log,
         // nameplates and chat: a newline in it would forge lines). Names are one identity whatever their case (the admin lists
         // compare without case: "ALICE" got alice's op role in a session of its own). It runs before the ban check, whose
@@ -2538,6 +3181,7 @@ namespace {
         if (!PlayerId_Valid(h.uuid)) { Refuse(conn, NetReject::Malformed, "no player id"); return; }
         if (NameClaimedByOther(h.name, h.uuid)) { Refuse(conn, NetReject::NameTaken, h.name + " belongs to another player on this server"); return; }
         for (Session& x : sessions) if (x.uuid == h.uuid) s = &x;
+        if (s && s->online && s->conn != conn && peers.count(s->conn) && !Net_IsConnected(s->conn)) Drop(s->conn, NetBye::Quit); // (#5822) its old connection is dead but the gone/silent sweep has not run yet: drop the stale session first, then join normally
         if (s && s->online) { Refuse(conn, NetReject::NameTaken, h.name + " is already playing"); return; }
         const int online = (int)std::count_if(sessions.begin(), sessions.end(), [](const Session& x) { return x.online; });
         if (online >= maxPlayers) { Refuse(conn, NetReject::Full, TextFormat("%d players", maxPlayers)); return; }
@@ -2552,6 +3196,9 @@ namespace {
         w.session = s->id; w.reconnected = reconnected; w.seed = info.seed; w.bodies = info.bodies; w.fingerprint = info.fingerprint;
         w.serverTick = (uint32_t)SimTick(); w.worldTime = WorldTime(); // #339: the client takes our clock
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
+        if (s0terrain::Enabled()) w.worldgen += s0terrain::kJoinLine; // (#5827)
+        if (gStrataSeq) w.worldgen += kRockSeqJoinLine; // (#3678)
+        if (gCliffField) w.worldgen += kCliffFieldJoinLine; // (#3678)
         w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, kDifficultyMax); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
         w.motd = motd; // (#326)
         BakeOffer(world, w.bakeHash, w.bakeBytes); // (#998) a client without it may ask for it instead of baking
@@ -2566,11 +3213,14 @@ namespace {
             Remote& rm = remotes[s->id];
             rm.inputs.clear(); rm.lastQueued = 0; rm.lastApplied = 0; rm.carried = 0; rm.budget = 0.0; rm.tick = SimTick();
             rm.farmHash = 0; // (#335) its fields again
-            rm.gravesSeen.clear(); rm.caravanSeen.clear(); // (#3700) the new client has neither
+            rm.gravesSeen.clear(); rm.caravanSeen.clear(); rm.walletSeen.clear(); rm.settlersSeen.clear(); // (#3700) the new client has none of them
+            rm.lastBarterReq = rm.lastTradeReq = 0; // (#5643) and counts its requests from 1
         }
-        SendArmourWorn(conn, remotes[s->id].survival.worn); // (#3345) the record's worn armour replicates at join
+        SendArmourWorn(conn, remotes[s->id]); // (#3345) the record's worn armour replicates at join
+        SendMsg(conn, PickupRulesMsg(remotes[s->id].inventory.pickup)); // (#5637) and its pickup rules, so the client shows and edits them
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
+        for (const auto& [c, other] : peers) if (other.joined && c != conn) SendMsg(c, MsgChat{ 0, s->name + " joined the game" }); // (#2359)
         for (const Session& x : sessions) if (x.online && x.id != s->id && x.loadout.session) { MsgLoadout l = x.loadout; l.held = HeldItem(x.id); SendMsg(conn, l); } // (#1868) as had
         StartSync(world, conn, s->id); // the world's edits so far (#776); later ones follow as live edits
         SendGravesFor(conn, world, s->id); // (#804, #3700) the graves it may see so far
@@ -2609,12 +3259,17 @@ namespace {
             const uint32_t sid = s->id;
             remotes[sid].inventory.onAdded = [sid](const std::string& id, double n) { TeamEvent(sid, "obtained", id, n); };
             remotes[sid].inventory.journal = true; // (#1446) its items with data reach the player through FlushInstanceDeltas
+            // (#5638) Joined players keep inventory.packs unset: packs do not work for them yet (slice 3).
+            SendMsg(conn, MsgChat{ 0, "Pouches and backpacks don't work for joined players yet." });
             SendFocusBooksOf(conn, remotes[sid].inventory); // (#2595) and the programs of the foci it already holds
             SendSpellLibrary(conn, remotes[sid].record.uuid); // (#2920) their kept spells
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
+        SendRiftChanges(world); // (#3859) the others are up to date first,
+        SendRiftEnds(riftSent, true, conn); // then the whole set to the newcomer
         SendCaravanTo(conn, remotes[s->id], world, Caravan_StateMsg()); // (#3781, #3700) and the visiting caravan, if any
+        rockTugForce = true; // (#1279) the next tick sends the held rocks to everyone, the new player too
     }
 
     // ---- Terrain edits (#329) ----
@@ -2748,11 +3403,59 @@ namespace {
             r.inventory.instanceLog.clear();
         }
     }
+    MsgInventoryDelta ItemDelta(const Inventory& inv, const std::string& item, double d) { // (#3906) with what stays held's freshness
+        return MsgInventoryDelta{ item, std::round(d * 100.0) / 100.0, {}, {}, inv.freshOf(item) };
+    }
     void SendInventoryDeltas(uint32_t conn, const Inventory& inv, const std::map<std::string, double>& before) {
         for (const auto& [item, was] : before) {
             const double d = inv.amount(item) - was;
-            if (std::fabs(d) >= 0.005) SendMsg(conn, MsgInventoryDelta{ item, std::round(d * 100.0) / 100.0 });
+            if (std::fabs(d) >= 0.005) SendMsg(conn, ItemDelta(inv, item, d));
         }
+    }
+    MsgInvLayout InvLayoutOf(const Inventory& inv) { // (#6929) one cell per grid cell, in order
+        MsgInvLayout m;
+        for (const InvSlot& c : inv.grid()) m.cells.push_back({ c.id, c.centi, c.data });
+        return m;
+    }
+    bool ApplyInvLayout(Inventory& inv, const MsgInvLayout& m) { // (#6929) only a re-arrangement of what the host already holds
+        if (m.cells.size() != (size_t)kNetInvCells) return false;
+        for (const auto& c : m.cells) if (!c.data.empty() && c.centi != 100) return false; // a data cell holds exactly one unit (100 centi)
+        using Key = std::pair<std::string, std::string>;
+        std::map<Key, int64_t> want, have, largest;
+        for (const auto& c : m.cells) if (!c.id.empty() && c.centi > 0) want[{ c.id, c.data }] += c.centi;
+        for (const InvSlot& c : inv.grid()) if (!c.empty()) {
+            have[{ c.id, c.data }] += c.centi;
+            int64_t& big = largest[{ c.id, c.data }]; // largest non-empty old cell of this key, in centi
+            if (c.centi > big) big = c.centi;
+        }
+        for (const auto& c : m.cells) { // a plain cell may not exceed the stack limit, nor outgrow the largest cell already held
+            if (!c.id.empty() && c.data.empty() && c.centi > 0) {
+                const auto it = largest.find({ c.id, c.data });
+                const int64_t held = it == largest.end() ? 0 : it->second;
+                if (c.centi > std::max((int64_t)StackLimit(c.id) * 100, held)) return false;
+            }
+        }
+        if (want != have) return false; // nothing is created or destroyed: the totals must already match
+        struct Agg { int64_t centi = 0; double heatSum = 0.0; int64_t freshLeft = -1; }; // per (id,data), over the old grid in order
+        std::map<Key, Agg> agg;
+        for (const InvSlot& s : inv.grid()) if (!s.empty()) {
+            Agg& a = agg[{ s.id, s.data }];
+            if (a.centi == 0) a.freshLeft = s.freshLeft; // first old cell of the key seeds the freshness fold
+            else a.freshLeft = MixFresh(a.centi, a.freshLeft, s.centi, s.freshLeft);
+            a.centi += s.centi;
+            a.heatSum += (double)s.heat * (double)s.centi;
+        }
+        for (size_t i = 0; i < m.cells.size(); ++i) {
+            InvSlot& dst = inv.grid()[i];
+            dst.id = m.cells[i].id; dst.centi = m.cells[i].centi; dst.data = m.cells[i].data;
+            dst.heat = 0.0f; dst.freshLeft = -1; // (no old match keeps these defaults)
+            const auto it = agg.find({ dst.id, dst.data });
+            if (it != agg.end() && it->second.centi > 0) {
+                dst.heat = (float)(it->second.heatSum / (double)it->second.centi); // amount-weighted mean heat
+                dst.freshLeft = it->second.freshLeft;
+            }
+        }
+        return true;
     }
     void RefuseEdit(uint32_t conn, uint32_t seq, NetEditRefusal why) {
         SendMsg(conn, MsgEditRefused{ seq, why });
@@ -2812,9 +3515,9 @@ namespace {
             for (const auto& [item, amt] : got.items) { before.emplace(item, rm.inventory.amount(item)); }
             if (got.gem) before.emplace(got.gem, rm.inventory.amount(got.gem));
             if (got.seed) before.emplace(got.seed, rm.inventory.amount(got.seed));
-            for (const auto& [item, amt] : got.items) rm.inventory.addFractional(item, amt);
-            if (got.gem) rm.inventory.add(got.gem, 1);
-            if (got.seed) rm.inventory.add(got.seed, 1);
+            for (const auto& [item, amt] : got.items) rm.inventory.pickUpFractional(item, amt); // (#5637) by the player's rules
+            if (got.gem) rm.inventory.pickUp(got.gem, 1);
+            if (got.seed) rm.inventory.pickUp(got.seed, 1);
             e.carve = true; e.softOnly = softOnly;
             out.flags = 1 | (softOnly ? 8 : 0);
             if (!rm.creative) { // (#920) Mining or Digging XP for the stroke, as a game run here counts it (#883); ground the
@@ -2849,6 +3552,7 @@ namespace {
         }
         rm.editTokens -= 1.0;
         ApplyTerrainEdit(*p, e, EditCause::Player); // a joined player's brush, resolved on the host
+        if (dig || till) Noise_Emit(p->id, centre, NoiseTune::kDig, Animals_Clock(), kPlayerSource | session); // (#3690) digging/tilling raises menace, as the local player's does in animals.cpp
         SendToJoined(out); // everyone, the asker too, in the server's order
         SendInventoryDeltas(conn, rm.inventory, before);
         ++editsApplied;
@@ -2952,6 +3656,19 @@ namespace {
         SendInventoryDeltas(conn, rm.inventory, before);
         ++partsApplied;
     }
+    // (#1695) A client's tube filter: checked (TubeFilter_Check, as single player), applied, and everyone hears it.
+    void OnTubeFilterRequest(Scene& world, uint32_t conn, uint32_t session, Remote& rm, Planetoid& p, const MsgPartRequest& q) {
+        Plot* plot = p.plots ? p.plots->byId(q.plot) : nullptr;
+        if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
+        NetPartRefusal why = NetPartRefusal::NoPart;
+        if (!TubeFilter_Check(*plot, (int)q.belt.id, q.belt.filter, [&](Vector3 at) { return InBuildReach(world, rm, q.body, at, p.scale); },
+                              [&](Vector3 at) { return ClaimBlocks(session, &p, at); }, &why)) { RefusePart(conn, q.seq, why); return; }
+        plot->setRunFilter((int)q.belt.id, q.belt.filter);
+        MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = q.op; out.body = q.body; out.plot = plot->id; out.belt = q.belt;
+        SendToJoined(out);
+        rm.partTokens -= 1.0;
+        ++partsApplied;
+    }
     // (#3405) A client's micro tool: boxes of bits in or out of the plot (mode 0 Add, 1 Remove), charged or refunded
     // through the player's micro credit ledger. Everyone gets the edit, so every client's Plot::micro matches.
     void OnMicroRequest(Scene& world, uint32_t conn, uint32_t session, Remote& rm, Planetoid& p, const MsgPartRequest& q) {
@@ -3006,16 +3723,22 @@ namespace {
         SendInventoryDeltas(conn, rm.inventory, before);
         ++partsApplied;
     }
+    // (#3859) The keystone falls (`part`: it, as asked for or as it stood).
+    void SendKeystoneDropped(uint32_t conn, uint32_t session, const MsgPartRequest& q, const Part& part) {
+        MsgRiftResult res; res.code = NetRiftCode::KeystoneDropped; res.session = session; res.reqId = q.seq; res.body = q.body; res.part = ToNet(part);
+        SendMsg(conn, res);
+    }
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
-        if (!p) { RefusePart(conn, q.seq, NetPartRefusal::Body); return; }
+        if (!p || p->contraption) { RefusePart(conn, q.seq, NetPartRefusal::Body); return; } // (#3839) nothing is built on or broken off a moving load
         if (rm.partTokensAt < 0.0) rm.partTokensAt = SimTime();
         rm.partTokens = std::min(kPartBurst, rm.partTokens + (SimTime() - rm.partTokensAt) * kPartRate);
         rm.partTokensAt = SimTime();
         if (rm.partTokens < 0.999) { RefusePart(conn, q.seq, NetPartRefusal::Rate); return; }
         std::map<std::string, double> before;
         if (q.op == NetPartOp::BeltAdd || q.op == NetPartOp::BeltRemove) { OnBeltRequest(world, conn, session, rm, *p, q); return; }
+        if (q.op == NetPartOp::TubeFilter) { OnTubeFilterRequest(world, conn, session, rm, *p, q); return; }
         if (q.op == NetPartOp::Micro) { OnMicroRequest(world, conn, session, rm, *p, q); return; }
         if (q.op == NetPartOp::Form) { // (#1429 PR 3) the wrench on a multiblock controller: the server validates and tells everyone
             Plot* plot = p->plots ? p->plots->byId(q.plot) : nullptr;
@@ -3042,10 +3765,12 @@ namespace {
             if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
             if (q.partIndex >= plot->parts.size() || plot->parts[q.partIndex].type == PartType::Count) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
             if (PartUnbreakable(plot->parts[q.partIndex])) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#1641) a vault door, a portcullis or a lever is opened or pulled, never broken
+            if (Structures_RiftStump(*p, *plot, (int)q.partIndex)) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3859)
             const Part removed = plot->parts[q.partIndex];
             const Vector3 at = plot->toBody({ (removed.origin.x + 0.5f) * kCellSize, (removed.origin.y + 0.5f) * kCellSize, (removed.origin.z + 0.5f) * kCellSize });
             if (!InBuildReach(world, rm, q.body, at, p->scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
             if (ClaimBlocks(session, p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; } // (#343)
+            if (const Contraption* drive = Contraption_Find(q.body, q.plot, (int)q.partIndex); drive && drive->state != kContraptionIdle) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3839) a drive holding a moving load, as BuildTool refuses it
             // (#343) a claim banner: only its team (or an op) may break it, and breaking it unclaims
             const uint32_t bannerClaim = ClaimBannerTier(removed.type) >= 0 ? Claims_OfBanner(p->name, plot->id, (int)q.partIndex) : 0;
             int bannerTeam = 0;
@@ -3053,6 +3778,7 @@ namespace {
             if (bannerClaim && bannerTeam != TeamOfSession(session) && !IsOpSession(session)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
             if (IsMachine(plot->parts[q.partIndex].type)) plot->refundTo = session; // (#854) its contents go to this player (the factory's next layout)
             if (!plot->remove((int)q.partIndex)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            if (IsMachine(removed.type)) RemoteNoteMachineRemoved(session, (int)removed.type);
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {
@@ -3064,12 +3790,23 @@ namespace {
             for (const auto& [item, n] : give) { before.emplace(item, rm.inventory.amount(item)); rm.inventory.add(item, n); }
             MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Remove; out.body = q.body; out.plot = q.plot; out.partIndex = q.partIndex;
             SendToJoined(out);
+            // (#3859) a filled, unlit rift arch that lost a piece drops its keystone, back to the breaker
+            if (const int key = Structures_RiftKeystoneLoose(*p, *plot); key >= 0) {
+                const Part stone = plot->parts[key];
+                if (plot->remove(key)) {
+                    before.emplace(PartItem(stone), rm.inventory.amount(PartItem(stone)));
+                    rm.inventory.add(PartItem(stone), PartCostCount(stone.type));
+                    SendPartEdits(q.body, q.plot, { PartEdit{ true, key, {} } });
+                    SendKeystoneDropped(conn, session, q, stone);
+                }
+            }
             SendUnformed(q.body, *plot); // (#1429 PR 3) a structure that lost a part
             if (bannerClaim) { Claims_Remove(bannerClaim); TellTeam(bannerTeam, TextFormat("Claim #%u is gone: its banner was broken", bannerClaim)); }
         } else {
             Part part = ToPart(q.part);
             if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, MachineTiers_MaxStep(part.type)); // (#1427 L7a) a machine's variant step
             if (part.type == PartType::DockingPort) part.material = 1; // (#1275) as BuildTool_Place: placed as an open socket
+            if (IsMetalRotationType(part.type)) part.material = IsMetalPart(part) ? part.material : 0; // (#5636)
             if (q.part.type >= (uint8_t)PartType::Count || part.type == PartType::Meteorite || part.type == PartType::PressurePlate || part.type == PartType::GasVent || part.type == PartType::Lever || part.type == PartType::RuinCache || !PartMaterialInRange(part)
                 || (IsMultiblockPart(part.type) && !*Multiblock_PartItem(part.type, part.material))) { // (#1429) no such casing/hatch/controller
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
@@ -3087,6 +3824,7 @@ namespace {
             const Vector3 at = plot ? plot->toBody(cellCentre) : anchor; // (a new plot: the part sits on its anchor)
             if (!InBuildReach(world, rm, q.body, at, p->scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
             if (ClaimBlocks(session, p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; } // (#343)
+            if (const std::string mix = plot ? Alchemy_PlaceRefusal(p->id, *plot, part) : std::string(); !mix.empty()) { SendMsg(conn, MsgChat{ 0, mix }); RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3682)
             const char* item = PartItem(part);
             if (part.type == PartType::Farmland) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#1085) farmland is tilled ground now (a till edit), not a part
             const int cost = PartCostCount(part.type);
@@ -3098,6 +3836,11 @@ namespace {
             if (!rm.creative && Magic_Enabled()) if (const int team = TeamOfSession(session); team && !Tome_MachineAllowed(Tome_Team(team), item)) { // (#1348) the team's tome
                 if (const uint32_t c = ConnOf(session)) SendMsg(c, MsgChat{ 0, "Your team hasn't written that machine's page in the Tome yet" });
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
+            }
+            if (plot && Structures_RiftKeystoneEarly(*p, *plot, part)) { // (#3859) not placed, not charged
+                rm.partTokens -= 1.0;
+                SendKeystoneDropped(conn, session, q, part);
+                return;
             }
             uint32_t bannerClaim = 0; // (#343) a claim banner claims the land around it for the placer's team (or is refused: budget, overlap)
             if (const int tier = ClaimBannerTier(part.type); tier >= 0) {
@@ -3116,7 +3859,9 @@ namespace {
             }
             before.emplace(item, rm.inventory.amount(item));
             if (!rm.creative) rm.inventory.remove(item, cost);
-            BuildTool_ApplyPart(*p, *plot, part);
+            { std::string placer; for (const Session& s : sessions) if (s.id == session) placer = s.uuid; // (#3361) empty if not found: never another player's
+              BuildTool_ApplyPart(*p, *plot, part, placer); }
+            if (IsMachine(part.type)) RemoteMachinePlace(session, (int)part.type);
             if (bannerClaim) {
                 Claims_SetBanner(bannerClaim, plot->id, plot->partAt(part.origin));
                 PlotSet::MarkFounded(*plot); // (#5422) as BuildTool_Place
@@ -3124,10 +3869,21 @@ namespace {
                 for (const Session& s : sessions) if (s.id == session) TellTeam(team, TextFormat("%s raised a claim banner: claim #%u, %.0f m across", s.name.c_str(), bannerClaim, kClaimBannerAcross[ClaimBannerTier(part.type)]));
             }
             if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) TeamEvent(session, "placed", PartCostItem(part.type)); // (#338) "place" tasks
-            if (IsMachine(part.type) && part.material > 0) TeamEvent(session, "placed", item); // (#5163) a variant counts as its base and as itself, as BuildTool_Place
+            if ((IsMachine(part.type) && part.material > 0) || IsMetalPart(part)) TeamEvent(session, "placed", item); // (#5163) a variant counts as its base and as itself, as BuildTool_Place
             MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Place; out.body = q.body; out.plot = plot->id; out.part = q.part; out.part.material = part.material;
             SendToJoined(out);
             SendUnformed(q.body, *plot); // (#1429 PR 3) a part in a structure's air cell, or one in the way
+            // (#3859) the last piece of a rift arch repairs it: the placer's relics, once
+            for (const InvSlot& s : rm.inventory.grid()) if (!s.empty()) before.emplace(s.id, rm.inventory.amount(s.id));
+            int end = -1;
+            if (Structures_RiftAfterPlace(*p, *plot, rm.inventory, &end) == RiftRepairResult::Repaired) {
+                MsgRiftResult res; res.code = NetRiftCode::Repaired; res.session = session; res.reqId = q.seq; res.body = q.body;
+                const MsgPlayerState ps = StateOf(world, session, rm);
+                res.end = (uint8_t)end;
+                SendRiftChanges(world); // the state first
+                SendMsg(conn, res);
+                TellRiftNear(world, conn, res, ps.local);
+            }
         }
         rm.partTokens -= 1.0;
         SendInventoryDeltas(conn, rm.inventory, before);
@@ -3149,6 +3905,7 @@ namespace {
         double statusAt = 0.0; // (#1836) when its transport queue was last printed
         std::future<std::vector<SyncItem>> regions; // the worker encoding and hashing the regions
         bool indexed = false;
+        uint64_t fingerprint = 0; // of the snapshot sent (SendIndex), not of the live world
     };
     std::unordered_map<uint32_t, SyncJob> syncs;   // by connection
     constexpr uint32_t kSyncMaxPending = 1u << 20; // bytes in flight on a connection before the sync waits
@@ -3231,6 +3988,70 @@ namespace {
         }
     }
 
+    // ---- Contraptions (#3839): the host moves them; joined clients are sent each lift, progress and landing. ----
+    constexpr long long kContraptionEvery = 3, kContraptionRefresh = 15; // sim ticks: at most 20 Hz a body, 4 Hz at a steady rate
+    struct ContraptionSent { int progress = -1, rate = 0; long long at = 0; };
+    std::map<uint64_t, ContraptionSent> contraptionSent; // by the moving body's netId
+    MsgContraption ContraptionMsg(const Contraption& c, bool landed, bool full) {
+        MsgContraption m;
+        m.landed = landed ? 1 : 0; m.body = c.netId; m.plot = c.plotId; m.anchor = (uint32_t)c.anchor;
+        m.axis = (uint8_t)c.axis; m.forward = c.dir > 0 ? 1 : 0; m.state = (uint8_t)c.state;
+        m.progress = (uint32_t)c.progress; m.from = (uint32_t)c.from; m.rate = c.rate; m.vehicle = c.vehicleNetId;
+        if (full)
+            if (const Planetoid* v = Planetoid::findNet(c.vehicleNetId); v && v->plots) {
+                m.parts.assign(c.parts.begin(), c.parts.end());
+                m.blob = Plots_Blob(*v->plots, v->netId);
+            }
+        return m;
+    }
+    void SendContraptions() {
+        for (const Contraption& c : Contraption_All()) {
+            if (c.state == kContraptionIdle) continue;
+            ContraptionSent& s = contraptionSent[c.vehicleNetId];
+            const long long since = SimTick() - s.at;
+            if (since < kContraptionEvery || (s.rate == c.rate && (since < kContraptionRefresh || s.progress == c.progress))) continue;
+            s = { c.progress, c.rate, SimTick() };
+            SendToJoined(ContraptionMsg(c, false, false));
+        }
+    }
+    // (#3839) Why a drive will not lift, to the joined players on its body within 150 m of it (the host toasts its own).
+    void SendContraptionRefusal(const Contraption& c, const char* why) {
+        constexpr float kRange = 150.0f;
+        const Planetoid* b = Planetoid::findNet(c.netId);
+        const Plot* plot = b && b->plots ? b->plots->byId(c.plotId) : nullptr;
+        if (!plot || c.anchor < 0 || c.anchor >= (int)plot->parts.size()) return;
+        const Int3 o = plot->parts[c.anchor].origin;
+        const Vector3 drive = plot->toBody({ (o.x + 0.5f) * kCellSize, (o.y + 0.5f) * kCellSize, (o.z + 0.5f) * kCellSize });
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            uint64_t on = 0; Vector3 feet{}; double scale = 1.0;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, on, feet, scale) || on != c.netId || Vector3Distance(feet, drive) * (float)scale > kRange) continue;
+            SendMsg(conn, MsgChat{ 0, why });
+        }
+    }
+    // (#3839) A joined player's E on a drive: engage or release it, under the reach and claim rules of a machine.
+    void OnDriveAction(uint32_t conn, uint32_t session, Remote& rm, Planetoid& b, Plot& plot, int part) {
+        auto say = [&](const std::string& text) { SendMsg(conn, MsgChat{ 0, text }); };
+        auto at = [&](const Int3& q) { return plot.toBody({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize }); };
+        const Vector3 drive = at(plot.parts[part].origin);
+        if (ClaimBlocks(session, &b, drive)) { say(ClaimRefusal(&b, drive)); return; }
+        if (Vector3Distance(drive, ReachFeet(rm.player, &b)) > kMachineReach) { say("That is out of reach"); return; }
+        if (const Contraption* reg = Contraption_Find(b.netId, plot.id, part)) {
+            Contraption c = *reg;
+            say(Contraption_Disassemble(plot, c) ? "Released" : "The drive is holding a moving load or is extended");
+            return;
+        }
+        if (b.vehicle || b.ringRock >= 0) { say("The ground here is too loose for a drive"); return; }
+        std::vector<int> load;
+        const char* why = nullptr;
+        if (Contraption_BodyParts(plot, b.netId, part, 0, load, &why))
+            for (int i : load)
+                if (ClaimBlocks(session, &b, at(plot.parts[i].origin), false)) { say("Part of it stands on another team's claim"); return; }
+        Contraption c;
+        say(Contraption_Assemble(plot, b.netId, part, c, &why, TeamOfSession(session)) ? "Drive engaged: power moves the load" : (why ? why : "Nothing to move"));
+    }
+
     void ForgetSync(uint32_t conn) { syncs.erase(conn); bakes.erase(conn); }
     uint32_t nextSnapshot = 1;
     int syncsDone = 0;
@@ -3250,14 +4071,14 @@ namespace {
         it.bytes = std::move(plain);
         return it;
     }
-    void StartSync(Scene& world, uint32_t conn, uint32_t session) {
+    void StartSync(Scene& world, uint32_t conn, uint32_t session, bool terrainOnly) {
         SyncJob job;
         job.snapshot = nextSnapshot++; job.session = session; job.started = job.lastAt = GetTime();
         std::vector<std::pair<uint64_t, std::shared_ptr<const TerrainDeltas>>> snaps;
         for (auto& o : world.objects) {
             Planetoid* p = dynamic_cast<Planetoid*>(o.get());
             if (!p || !p->netId) continue;
-            if (p->plots && p->plots->hasContent()) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots))); // (small: here)
+            if (!terrainOnly && p->plots && !p->plots->plots.empty() && !p->contraption) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots, p->netId))); // (small: here)
             if (p->edits && !p->edits->empty()) snaps.push_back({ p->netId, p->edits }); // immutable: later edits make a new one
         }
         job.regions = std::async(std::launch::async, [snaps]() {
@@ -3267,11 +4088,19 @@ namespace {
             return out;
         });
         syncs[conn] = std::move(job);
+        // (#3839) lifted bodies go behind the snapshot (their parts are not on the plots in it); the client holds them until it is in
+        if (!terrainOnly)
+            for (const Contraption& c : Contraption_All())
+                if (c.state != kContraptionIdle) SendMsg(conn, ContraptionMsg(c, false, true));
     }
     // The worker's regions are in: the index goes out, in pages.
     void SendIndex(uint32_t conn, SyncJob& job) {
         std::vector<SyncItem> regions = job.regions.get();
         for (SyncItem& r : regions) job.items.push_back(std::move(r));
+        std::vector<NetSyncEntry> entries;
+        entries.reserve(job.items.size());
+        for (const SyncItem& s : job.items) entries.push_back(s.e);
+        job.fingerprint = NetSync_TerrainFingerprintOf(entries);
         job.indexed = true;
         const size_t n = job.items.size();
         size_t raw = 0;
@@ -3282,6 +4111,23 @@ namespace {
             for (size_t i = (size_t)pg * kSyncIndexPage; i < n && i < (size_t)(pg + 1) * kSyncIndexPage; ++i) x.entries.push_back(job.items[i].e);
             SendMsg(conn, x);
         }
+        static std::vector<NetSyncEntry> prevEntries;
+        static bool havePrev = false;
+        if (havePrev) {
+            size_t changedRegions = 0, plots = 0;
+            for (const NetSyncEntry& e : entries) {
+                if (e.kind == NetSyncKind::Plots) { ++plots; continue; }
+                bool same = false;
+                for (const NetSyncEntry& p : prevEntries)
+                    if (p.kind == NetSyncKind::Region && p.body == e.body && p.key == e.key && p.hash == e.hash) { same = true; break; }
+                if (!same) ++changedRegions;
+            }
+            HostLog("join sync %u: changed since previous snapshot: %zu regions, %zu plots entries", job.snapshot, changedRegions, plots);
+        } else {
+            HostLog("join sync %u: no previous snapshot", job.snapshot);
+        }
+        prevEntries = entries;
+        havePrev = true;
         HostLog("join sync %u for session %u: %zu entries, %.1f MB as stored, indexed in %.0f ms (on a worker)", job.snapshot, job.session, n, raw / 1048576.0, (GetTime() - job.started) * 1000.0);
     }
     void OnSyncWant(Scene& world, uint32_t conn, const MsgSyncWant& w) {
@@ -3350,9 +4196,8 @@ namespace {
             }
             if (job.cur >= job.order.size()) {
                 SendMsg(it->first, MsgSyncDone{ job.snapshot, (uint32_t)job.wanted, job.sent });
-                HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started);
-                if (getenv("RAYLIBGAME_SYNC_FINGERPRINT")) // (tests: a client's after its sync must equal this; costs an encode of every region)
-                    HostLog("terrain fingerprint %016llx", (unsigned long long)NetSync_TerrainFingerprint(world));
+                for (const MsgLeyGrid& m : LeyGrid_SnapshotMessages()) SendMsg(it->first, m); // (#6727) after sync: the joiner gets the current grid, changed or not
+                HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s, terrain fingerprint %016llx", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started, (unsigned long long)job.fingerprint);
                 ++syncsDone;
                 it = syncs.erase(it);
             } else ++it;
@@ -3518,12 +4363,18 @@ namespace {
                     }
                     else SendMsg(m.conn, MsgChat{ 0, team && held ? "This note teaches no more: your team has all it can from it" : "Can't use " + u.item + " now" });
                 }
-                else if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false)) {
+                else if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false, StatsOf(rit->second)("food_value"))) {
                     SendInventoryDeltas(m.conn, rit->second.inventory, before);
                     if (Survival_FoodValue(u.item) > 0.0f) { TeamEvent(it->second.session, "count", "eat"); RemoteXp(it->second.session, "eat"); } // (#338) "do eat" tasks
                 }
                 else SendMsg(m.conn, MsgChat{ 0, "Can't use " + u.item + " now" });
                 ++itemsUsed;
+                return;
+            }
+            case NetMsg::RiftRequest: { // (#3859)
+                MsgRiftRequest q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                OnRift(*hostWorld, m.conn, it->second.session, q);
                 return;
             }
             case NetMsg::RitualRequest: { // (#5443) start a ritual at the circle or shrine the player stands at
@@ -3560,12 +4411,26 @@ namespace {
                 SendMsg(m.conn, MsgRitualResult{ done, def ? def->id : std::string(), text, true });
                 return;
             }
+            case NetMsg::Recruit: { // (#5576) E at a waiting survivor
+                MsgRecruit q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                OnRecruit(*hostWorld, m.conn, it->second.session, q);
+                return;
+            }
             case NetMsg::Study: { // (#5327) a finished study with the magic sight
                 MsgStudy q;
                 if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end()) return;
                 if (!Host_Study(*hostWorld, it->second.session, rit->second, q)) SendMsg(m.conn, MsgChat{ 0, "Nothing there to study" });
+                return;
+            }
+            case NetMsg::ResearchSpend: { // (#5327) spend a carried item at the research table
+                MsgResearchSpend q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Host_SpendItem(*hostWorld, it->second.session, rit->second, q.item);
                 return;
             }
             case NetMsg::MachineAction: { // (#332) insert, extract, take a slot, fuel; watch / unwatch its screen
@@ -3614,13 +4479,15 @@ namespace {
                 const int64_t centi = std::min(q.centi, have);
                 if (centi <= 0) return; // (it has none: the client's view was stale; nothing to send)
                 const auto before = AllAmounts(inv);
+                InvSlot drop{ q.item, centi };
+                drop.freshLeft = inv.freshOfAmount(q.item, centi / 100.0); // (#3906, #6748) the cells removeAmount takes
                 if (!inv.removeAmount(q.item, centi / 100.0)) return;
                 std::string name;
                 for (const Session& s : sessions) if (s.id == it->second.session) name = s.name;
                 Player::NetState feet; // (its body and body-local feet as the last step left them: right even before a first step, #856)
                 const Planetoid* body = rit->second.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
-                if (body && Combat_DropFor(body->name, feet.local, InvSlot{ q.item, centi }, name)) ++dropsMade;
-                else inv.addAmount(q.item, centi / 100.0); // (not on a body: it stays)
+                if (body && Combat_DropFor(body->name, feet.local, drop, name)) ++dropsMade;
+                else inv.addAmount(q.item, centi / 100.0, 0.0f, true, drop.freshLeft); // (not on a body: it stays)
                 SendChangedItems(m.conn, inv, before);
                 return;
             }
@@ -3629,6 +4496,17 @@ namespace {
                 if (!it->second.joined || !NetRead(r, q)) return;
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end()) return;
+                if (q.perk.rfind(kSkillRetrainPrefix, 0) == 0) { // (#5648) retrain a tree: the server's skills and manual, as in single player
+                    Inventory& inv = rit->second.inventory;
+                    const auto before = AllAmounts(inv);
+                    rit->second.skillsDirty = true; rit->second.skillsSentAt = -1e9;
+                    if (!Skills_Retrain(rit->second.skills, inv, q.perk.substr(strlen(kSkillRetrainPrefix)))) {
+                        SendMsg(m.conn, MsgChat{ 0, "Can't retrain: no points spent there or no retraining manual" });
+                        return;
+                    }
+                    SendChangedItems(m.conn, inv, before);
+                    return;
+                }
                 if (!Skills_Buy(rit->second.skills, q.perk)) {
                     ++skillSpendsRefused;
                     const PerkDef* p = Skills_FindPerk(q.perk);
@@ -3679,38 +4557,57 @@ namespace {
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end()) return;
                 Remote& rm = rit->second;
-                auto answer = [&](bool ok, const std::string& why) { SendMsg(m.conn, MsgBarterResult{ q.reqId, ok, why, rm.barterCopper }); };
+                int64_t filled = 0;
+                auto answer = [&](bool ok, const std::string& why) {
+                    SendWallet(m.conn, rm);
+                    SendMsg(m.conn, MsgBarterResult{ q.reqId, ok, why, rm.survival.copper, filled, TradePurse_Get(kCaravanPurseId, TradeRel_Day(WorldTime())).left });
+                };
                 if (q.reqId <= rm.lastBarterReq) { answer(false, "replay"); return; }
                 rm.lastBarterReq = q.reqId;
                 Player::NetState feet; const Planetoid* body = rm.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
                 if (!body || !Caravan_NearStand(body->id, feet.local)) { answer(false, "no caravan here"); return; }
                 auto before = AllAmounts(rm.inventory);
                 std::string why;
-                if (!BarterUI_Apply(rm.inventory, rm.barterCopper, q.item, (int)q.qty, q.side == 0, &why)) { answer(false, why); return; }
+                if (!BarterUI_Apply(rm.inventory, rm.survival.copper, q.item, (int)q.qty, q.side == 0, &why, &filled)) { answer(false, why); return; }
                 SendChangedItems(m.conn, rm.inventory, before);
                 answer(true, "");
                 return;
             }
-            case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate, apply, answer
+            case NetMsg::TradeRequest: { // (#4032, #5643) a trade with the stand-in trader: validated and settled here
                 MsgTradeRequest q;
                 if (!it->second.joined || !NetRead(r, q)) return;
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end()) return;
                 Remote& rm = rit->second;
-                if (q.reqId <= rm.lastTradeReq) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, "replay" }); return; }
+                TraderRecord* stock = Trader_Stock();
+                auto answer = [&](bool ok, const std::string& why, int64_t filled) {
+                    SendWallet(m.conn, rm);
+                    SendMsg(m.conn, MsgTradeResult{ q.reqId, ok, why, filled, stock ? TradePurse_Get(stock->name, TradeRel_Day(WorldTime())).left : 0 });
+                };
+                if (q.reqId <= rm.lastTradeReq) { answer(false, "replay", 0); return; }
                 rm.lastTradeReq = q.reqId;
-                if (!gTradeStockLoaded) { gTradeStockLoaded = true; std::string err; Trader_LoadStock("resources/data/trader_stock.txt", &gTradeStock, &err); }
-                TradeDeal deal; deal.side = q.side == 0 ? "sell" : "buy"; deal.item = q.item; deal.qty = q.qty; deal.price = q.price;
-                std::map<std::string, int64_t> items;
-                for (const auto& kv : rm.inventory.all()) items[kv.first] = kv.second;
-                auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr); // the host keeps no copper
-                if (!res.ok) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.reason }); return; }
-                auto before = AllAmounts(rm.inventory); // the CraftRequest case's delta pattern
-                if (deal.side == "sell") rm.inventory.add(deal.item, (int)deal.qty);
-                else rm.inventory.remove(deal.item, (int)deal.qty);
-                if (TraderStockEntry* e = const_cast<TraderStockEntry*>(gTradeStock.Find(deal.item))) e->stock += deal.side == "sell" ? -deal.qty : deal.qty;
+                // The stand-in has no body to stand near: only while the host has the trader switched on.
+                if (!stock || !Trader_LlmEnabled()) { answer(false, "no trader here", 0); return; }
+                const TradeDeal deal{ q.side == 0 ? "sell" : "buy", q.item, q.qty, q.price };
+                auto before = AllAmounts(rm.inventory);
+                const TraderTradeResult res = Trader_Settle(*stock, rm.inventory, rm.survival.copper, deal, rm.record.uuid);
+                if (!res.ok) { answer(false, res.reason, 0); return; }
                 SendChangedItems(m.conn, rm.inventory, before);
-                SendMsg(m.conn, MsgTradeResult{ q.reqId, true, "" });
+                answer(true, "", res.qty);
+                return;
+            }
+            case NetMsg::PickupRules: { // (#5637) the player's pickup rules: applied to what they dig, fell and kill, saved in their record
+                MsgPickupRules q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit != remotes.end()) SetPickupRules(rit->second.inventory.pickup, q);
+                return;
+            }
+            case NetMsg::InvLayout: { // (#6929) InvLayout: the client's re-arranged layout; only what the host already holds
+                MsgInvLayout q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit != remotes.end()) ApplyInvLayout(rit->second.inventory, q); // (a failed layout is dropped silently)
                 return;
             }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
@@ -3727,7 +4624,7 @@ namespace {
                     return;
                 }
                 ++armourActs;
-                SendArmourWorn(m.conn, worn);
+                SendArmourWorn(m.conn, rit->second);
                 return;
             }
             case NetMsg::SetGem: { // (#1219) a gem from the inventory the server keeps, set in that composed copy's free socket
@@ -3836,6 +4733,29 @@ namespace {
                 }
                 if (made < q.count) SendMsg(m.conn, MsgChat{ 0, made ? TextFormat("Crafted %d of %d: not enough for more", made, (int)q.count) : std::string("Missing items for ") + rc.output });
                 crafts += made;
+                return;
+            }
+            case NetMsg::AssembleRequest: { // (#5589) the assembly window's Assemble, on the inventory the server keeps
+                MsgAssembleRequest q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end() || rit->second.survival.dead) return;
+                // The window opens from an unlocked recipe of the class: a class whose recipes are all locked for the team is
+                // refused, as CraftRequest refuses them. A class with no recipe line has nothing to lock.
+                std::vector<Recipe> ofClass;
+                for (const Recipe& rc : itemDB.recipes()) if (rc.output == q.cls) ofClass.push_back(rc);
+                if (!ofClass.empty() && !rit->second.creative) {
+                    const std::vector<char> open = CraftUnlockedFor(it->second.session, ofClass.data(), ofClass.size());
+                    if (std::find(open.begin(), open.end(), 1) == open.end()) { SendMsg(m.conn, MsgChat{ 0, "Your team hasn't unlocked " + q.cls + " yet" }); return; }
+                }
+                Inventory& inv = rit->second.inventory;
+                const auto before = AllAmounts(inv);
+                InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
+                if (!Composed_Assemble(q.cls, AssemblySlots{ q.head, q.handle, q.binding }, inv, out, &why)) {
+                    SendMsg(m.conn, MsgChat{ 0, "Can't assemble that: " + AssemblyWin_WhyText(why) });
+                    return;
+                }
+                SendChangedItems(m.conn, inv, before); // (the new copy reaches the client through the instance journal)
                 return;
             }
             case NetMsg::BedUse: { // (#800) a right-click on a bed: within reach, a bed there: that player's spawn
@@ -3992,6 +4912,14 @@ namespace {
                 OnEditRequest(world, m.conn, it->second.session, q);
                 return;
             }
+            case NetMsg::Resync: { // (#3699) the terrain's region hashes again; the reply marks where its live edits start to wait
+                MsgResync q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                if (syncs.count(m.conn)) { SendMsg(m.conn, MsgChat{ 0, "resync: the server is still sending the last sync" }); return; }
+                StartSync(world, m.conn, it->second.session, true);
+                SendMsg(m.conn, MsgResync{});
+                return;
+            }
             case NetMsg::SyncWant: {
                 MsgSyncWant w;
                 if (!it->second.joined || !NetRead(r, w)) return;
@@ -4023,27 +4951,64 @@ static std::vector<Fluid::Focus> HostFluidFoci() {
     return foci;
 }
 
+void LeyGrid_Scan(Scene& world) { SendLeyGridChanges(world); }
+static bool Host_DropDeliverOverflow(const std::string& body, const DVec3& local, const std::string& who, const std::string& item, double left, float heat, int64_t fresh) {
+    if (left <= 0.0 || body.empty()) return false;
+    InvSlot s; s.id = item; s.centi = (int64_t)(left * 100.0 + 0.5); s.heat = heat; s.freshLeft = fresh;
+    return s.centi > 0 && Combat_DropFor(body, local, s, who);
+}
+
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
+    TextSafe_ReloadNow(); // (#3709) load the word list at host start so a bad list logs at once
     lastSave = GetTime();
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
-    gContraptionWatched = [] { for (const auto& [c, p] : peers) if (p.joined) return true; return false; }; // (#5426)
-    gContraptionRestored = [](const Planetoid& body, const Plot& plot, const std::vector<int>& placed) {
-        std::vector<PartEdit> edits;
-        for (int i : placed) edits.push_back({ false, i, plot.parts[i] });
-        SendPartEdits(body.netId, plot.id, edits);
+    contraptionSent.clear();
+    gContraptionEvent = [](const Contraption& c, bool landed) { SendToJoined(ContraptionMsg(c, landed, !landed)); }; // (#3839)
+    gContraptionRefused = [](const Contraption& c, const char* why) { SendContraptionRefusal(c, why); }; // (#3839)
+    gContraptionPlayers = [](uint64_t body) { // (#3839) no load is moved into any player; a dedicated server has none of its own
+        std::vector<Vector3> feet;
+        Planetoid* b = Planetoid::findNet(body);
+        if (!b) return feet;
+        if (!Headless() && hostWorld) feet.push_back(b->toLocalOf(player.position, hostWorld->renderOrigin));
+        for (const auto& [sid, r] : remotes) {
+            uint64_t on = 0; Vector3 local{}; double scale = 1.0;
+            if (!r.survival.dead && RemoteLocal(r, on, local, scale) && on == body) feet.push_back(local);
+        }
+        return feet;
+    };
+    gContraptionMayEnter = [](const Planetoid& body, Vector3 drive, Vector3 at, int team) { // (#3839) claims
+        return Claims_LoadMayEnter(body.name, drive, at, team);
     };
     treePlantChanges.clear();
     gTreePlants.changed = [](uint64_t body, const PlantedTree& p, bool added) { treePlantChanges.push_back({ body, p.id, p.variant, p.plantedAt, added }); }; // (#4325)
     gTreePlants.cleared = [] { treePlantsResync = true; }; // (#4325)
     // (#332) what a player takes from a machine reaches its inventory as the server keeps it, then its client by deltas
-    gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data) { // (#1102: an amount)
+    gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data, int64_t fresh) { // (#1102: an amount)
         auto rit = remotes.find(to);
         if (rit == remotes.end() || count <= 0) return;
-        if (!data.empty()) { rit->second.inventory.addInstance(item, data, heat); return; } // (#1446) one item with its record: the journal tells its client
+        if (!data.empty()) { // (#1446) one item with its record: the journal tells its client
+            if (rit->second.inventory.addInstance(item, data, heat) < 0) { // a full inventory: drop it at their feet, not lose it
+                uint64_t bodyId = 0; Vector3 local{}; double scale = 1.0;
+                Planetoid* body = RemoteLocal(rit->second, bodyId, local, scale) ? Planetoid::findNet(bodyId) : nullptr;
+                if (body) {
+                    std::string who;
+                    for (const Session& s : sessions) if (s.id == to) who = s.name;
+                    if (Combat_DropFor(body->name, DVec3(local), InvSlot{ item, 100, heat, data }, who)) rit->second.inventory.overflowed = false; // (#6951) dropped, not lost
+                }
+            }
+            return;
+        }
         const std::map<std::string, double> before{ { item, rit->second.inventory.amount(item) } };
-        rit->second.inventory.addAmount(item, count, heat);
+        const double left = rit->second.inventory.addAmount(item, count, heat, true, fresh); // (#3906) as old as it left the chest
+        if (left > 0.0) { // (#6951) what did not fit drops at their feet, not lost
+            uint64_t bodyId = 0; Vector3 local{}; double scale = 1.0;
+            if (Planetoid* body = RemoteLocal(rit->second, bodyId, local, scale) ? Planetoid::findNet(bodyId) : nullptr) {
+                std::string who; for (const Session& s : sessions) if (s.id == to) who = s.name;
+                if (Host_DropDeliverOverflow(body->name, DVec3(local), who, item, left, heat, fresh)) rit->second.inventory.overflowed = false; // (#6951) dropped, not lost
+            }
+        }
         if (const uint32_t conn = ConnOf(to)) SendInventoryDeltas(conn, rit->second.inventory, before);
     };
     gFactoryCircleTaken = [](uint32_t to, const std::string& item, int count) { // (#5327) the circle's strain, on the take itself
@@ -4066,6 +5031,14 @@ bool Host_Start(uint16_t port, std::string& status) {
                 if (c && c->team) TeamQuests_Made(c->team, item, count);
                 return;
             }
+        };
+    }
+    // (#3361) Cooking XP for a joined player's cook (to 0 is the local player's: the hook SkillPlay_Init set)
+    {
+        static const auto local = gFactoryCooked;
+        gFactoryCooked = [](uint32_t to, int count) {
+            if (to) RemoteXp(to, "cook", count);
+            else if (local) local(to, count);
         };
     }
     // (#343) graves: the owner's team by name (#604's teams), and their team's claims keep a grave closed to others
@@ -4125,14 +5098,36 @@ void Host_CacheDeliver(const std::vector<CacheGear>& shares) {
             else if (inventory.addInstance(s.id, s.data) < 0) Combat_Drop(LocalSession(), s);
         }
 }
-bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut) {
+bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut, uint8_t source) {
+    const int i = Animals_FindNet(netId);
+    if (i < 0) return false;
+    float dealt = 0.0f;
+    const MsgHitResult hr = HitResultOf(session, i, e, source); // (#3391)
     std::vector<std::pair<std::string, int>> drops;
     std::vector<InvSlot> gear;
     auto rit = remotes.find(session);
     const int lvl = rit == remotes.end() ? 0 : Skills_CombatLevel(rit->second.skills);
-    if (!Animals_HitNetEvent(netId, e, drops, false, dealtOut, session, lvl, &gear)) return false;
+    const bool fell = Animals_HitNetEvent(netId, e, drops, false, &dealt, session, lvl, &gear);
+    if (dealtOut) *dealtOut = dealt;
+    SendHitResult(session, hr, e, dealt);
+    if (!fell) return false;
     CreditKill(session, netId, drops, gear);
     return true;
+}
+// (#3675) A joined player's spell on a creature: it lands, and its Arcane XP events go to their SkillState.
+void Host_SpellHitCreature(uint32_t session, uint64_t netId, const DamageEvent& e) {
+    const int creature = Animals_FindNet(netId);
+    if (creature < 0) return;
+    // (#3355) read before the hit: after a kill the creature is gone.
+    const std::string speciesId = Animals_SpeciesOf(creature).first;
+    const bool elite = Animals_EliteOf(creature) != 0;
+    const float hpBefore = Animals_HealthOf(creature); double paid = Animals_XpPaidOf(creature);
+    float maxHp = 0.0f, walk = 0.0f, run = 0.0f;
+    Animals_SpeciesStats(speciesId, maxHp, walk, run);
+    float dealt = 0.0f;
+    const bool killed = Host_HitCreature(session, netId, e, &dealt);
+    for (const SkillXpEvent& ev : SkillPlay_SpellHitEvents(e.type, maxHp, killed, speciesId, elite, dealt, hpBefore, &paid)) RemoteXp(session, ev.event.c_str(), ev.n);
+    if (!killed) Animals_SetXpPaid(creature, paid);
 }
 // (#3433) A joined player's shot on a creature (gRemoteShotHit): their shot perks scale the hit, then it lands and its XP events
 // go to their SkillState.
@@ -4147,7 +5142,7 @@ void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, co
     auto rit = remotes.find(session);
     if (rit != remotes.end()) SkillPlay_ApplyShotPerks(rit->second.skills, launcher, hit); // (#3433) the launcher's ranged perks
     float dealt = 0.0f;
-    const bool killed = Host_HitCreature(session, Animals_NetId(creature), hit, &dealt);
+    const bool killed = Host_HitCreature(session, Animals_NetId(creature), hit, &dealt, kNetHitShot);
     for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcher, shotDamage, maxHp, killed, speciesId, elite, dealt, hpBefore, &paid)) RemoteXp(session, ev.event.c_str(), ev.n);
     if (!killed) Animals_SetXpPaid(creature, paid);
 }
@@ -4205,17 +5200,26 @@ void Host_SpellFx(uint64_t caster, const MsgSpellFx& m) {
         ++spellFxSent;
     }
 }
-// (#3907) A methane pocket went off: the blast fx to the joined players on that body within 150 m (Host_SpellFx's pattern).
-void Host_CaveGasBlast(uint64_t body, uint32_t pocketId, const Vector3& centre, float radius) {
+// A one-shot fx message to the joined players on `body` within 150 m of the body-local `centre`.
+template <class Msg> static void SendNear(uint64_t body, const Vector3& centre, const Msg& m) {
     constexpr float kRange = 150.0f;
-    MsgCaveGasBlast k; k.id = pocketId; k.body = body; k.local = DVec3(centre); k.radius = radius;
     for (const auto& [conn, p] : peers) {
         if (!p.joined) continue;
         auto rit = remotes.find(p.session);
         uint64_t b = 0; Vector3 feet{}; double scale = 1.0;
         if (rit == remotes.end() || !RemoteLocal(rit->second, b, feet, scale) || b != body || Vector3Distance(feet, centre) * (float)scale > kRange) continue;
-        SendMsg(conn, k);
+        SendMsg(conn, m);
     }
+}
+// (#3907) A methane pocket went off: the blast fx to the joined players near it.
+void Host_CaveGasBlast(uint64_t body, uint32_t pocketId, const Vector3& centre, float radius) {
+    MsgCaveGasBlast k; k.id = pocketId; k.body = body; k.local = DVec3(centre); k.radius = radius;
+    SendNear(body, centre, k);
+}
+// (#4235) An explosive charge's event (an explosion; later a lit fuse) to the joined players near it.
+void Host_ChargeFx(uint64_t body, uint8_t kind, const Vector3& centre, float radius, uint16_t fuseTenths) {
+    MsgChargeFx m; m.kind = kind; m.body = body; m.local = DVec3(centre); m.radius = radius; m.fuseTenths = fuseTenths;
+    SendNear(body, centre, m);
 }
 int Host_CastRequests() { return castRequests; }
 int Host_CastsRefused() { return castsRefused; }
@@ -4228,6 +5232,7 @@ int Host_ConnectionsRefused() { return pendingRefused; }
 int Host_SilentDropped() { return silentDropped; }
 
 void Host_Update(Scene& world) {
+    TextSafe_PollReload(); // (#3709)
     hostWorld = &world;
     // Autosave (user, 2026-11-15: every 30 minutes by default; --autosave-minutes N, 0 = off). Wall-clock time: a
     // server's saves protect against crashes, whatever the game clock does.
@@ -4265,6 +5270,7 @@ void Host_Update(Scene& world) {
     for (uint32_t c : silent) Drop(c, NetBye::TimedOut);
     GpuTimer_CpuMark("host: receive, handshakes"); // (#348)
     StepRemotes(world);
+    ResolveHeldHits(SimTime()); // (#3685) after the inputs: a press that just arrived counts
     FlushInstanceDeltas(); // (#1446) items with their own data that changed in a remote player's inventory, to that player
     StepSyncs(world);
     StepBakes(); // (#998)
@@ -4299,12 +5305,19 @@ void Host_Update(Scene& world) {
     }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
+    SendArmourWear();     // (#5914) and their worn armour, when a hit wore it
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
     SendMagic();          // (#2400) and their magic state, when it changed
+    SendLeyGridChanges(world); // (#3808) and the ley grid, rebuilt from placed AnchorStones when they changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
+    if (GetTime() >= nextRiftCheck) SendRiftChanges(world); // (#3859) a rift end built, repaired (by anyone) or gone
     SendCaravanChanges(world); // (#3781) and the caravan's visit or stock, if it changed
+    SendSettlers(world);       // (#5576) and the settlers near each player
+    SendContraptions();        // (#3839) lifted bodies' progress
+    SendWallets();        // (#5643) and each player's copper and the traders' purses, when they changed
+    SendRockTugs(world);  // (#1279)
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -4344,18 +5357,26 @@ void Host_Stop() {
         Net_Shutdown();
     }
     listening = false;
+    gContraptionEvent = nullptr; gContraptionPlayers = nullptr; gContraptionMayEnter = nullptr; // (#3839)
+    gContraptionRefused = nullptr;
     localClients.clear();
     localInbox.clear();
     peers.clear();
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    heldHits.clear(); testPingMs = -1; // (#3685)
+    machineStatesSent.clear(); machineAnvilsSent.clear(); machineStalledSent.clear(); // (#1311) session ids start again
+    machineUnpoweredSent.clear(); machineRatesSent.clear(); machineSpeedsSent.clear();
+    chestViewSent.clear(); claimInside.clear();
     gInterestCentres.clear(); // the remote players' positions go with their sessions
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
     treePlantChanges.clear();
     caravanSentRev = 0;
+    rockTugSent.clear(); rockTugForce = false;
+    leyGridSeen.clear(); leyAnchorsSent.clear(); LeyGrid_Clear(); // (#6727) no ley grid carries over to the next world
     gNetRole = NetRole::Offline;
 }
 
@@ -4364,12 +5385,25 @@ int Host_Joins() { return joins; }
 int Host_Autosaves() { return autosaves; }
 int Host_OnlinePlayers() { return (int)std::count_if(sessions.begin(), sessions.end(), [](const Session& s) { return s.online; }); }
 int Host_Connections() { return (int)peers.size(); }
+void Host_SettlementSay(const Planetoid& body, const std::string& text) {
+    if (!Host_Listening()) return;
+    const Plot* plot = Settler_BasePlot(body);
+    const Claim* claim = plot ? Claims_At(body.name, plot->origin.toFloat()) : nullptr;
+    for (const auto& [conn, p] : peers)
+        if (p.joined && (!claim || TeamOfSession(p.session) == claim->team)) SendMsg(conn, MsgChat{ 0, text });
+}
 void Host_SetLocalClient(uint32_t conn) { localClients.insert(conn); }
 std::vector<NetMessage> Host_TakeLocalClientMessages(uint32_t conn) {
     std::vector<NetMessage> out;
     auto it = localInbox.find(conn);
     if (it != localInbox.end()) out.swap(it->second);
     return out;
+}
+bool Host_TestRespawn(Scene& world, uint32_t session) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    Survival_RespawnFor(world, it->second.survival, it->second.player, false);
+    return true;
 }
 bool Host_PlayerLocal(Scene& world, uint32_t session, uint64_t& body, DVec3& local) {
     auto it = remotes.find(session);
@@ -4396,15 +5430,78 @@ double Host_InventoryAmount(uint32_t session, const std::string& item) {
 }
 int Host_PartsApplied() { return partsApplied; }
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits) { SendPartEdits(body.netId, plot.id, edits); } // (#1684)
-void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& e) { // (#2789) the server's own (session 0), in its order
-    if (!listening || e.box) return; // (spheres only: a conjured field's fill and unfill)
+void Host_BroadcastMicroCleared(const Planetoid& body, const Plot& plot, const std::vector<Int3>& cells) {
+    for (const Int3& c : cells) {
+        MsgPlotEdit out; out.session = 0; out.seq = 0; out.body = body.netId; out.plot = plot.id; out.op = NetPartOp::Micro;
+        out.micro.mode = 1; out.micro.x = c.x * kMicroBits; out.micro.y = c.y * kMicroBits; out.micro.z = c.z * kMicroBits;
+        out.micro.boxes.push_back(NetMicroBox{ 0, 0, 0, kMicroBits, kMicroBits, kMicroBits });
+        SendToJoined(out);
+    }
+}
+static MsgTerrainEdit TerrainMsg(uint64_t body, const TerrainEdit& e) { // the server's own (session 0)
     MsgTerrainEdit out;
-    out.body = body.netId; out.center = DVec3(e.center); out.radius = e.radius; out.paint = (int8_t)e.paint; out.strength = e.strength; out.maxTier = e.maxTier;
-    out.flags = (e.carve ? 1 : 0) | (e.fill ? 2 : 0) | (e.softOnly ? 8 : 0) | (e.till ? 16 : 0) | (e.unfill ? 32 : 0);
+    out.body = body; out.center = DVec3(e.center); out.radius = e.radius; out.paint = (int8_t)e.paint; out.strength = e.strength; out.maxTier = e.maxTier;
+    out.flags = (e.carve ? 1 : 0) | (e.fill ? 2 : 0) | (e.box ? 4 : 0) | (e.softOnly ? 8 : 0) | (e.till ? 16 : 0) | (e.unfill ? 32 : 0);
+    if (e.box) {
+        out.hx = e.half.x; out.hy = e.half.y; out.hz = e.half.z;
+        out.ax[0] = e.ax.x; out.ax[1] = e.ax.y; out.ax[2] = e.ax.z; out.ay[0] = e.ay.x; out.ay[1] = e.ay.y; out.ay[2] = e.ay.z;
+    }
+    return out;
+}
+void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& e) { // (#2789) the server's own (session 0), in its order
+    if (!listening) return;
+    SendToJoined(TerrainMsg(body.netId, e));
+}
+void Host_WireTerrainEdits(std::vector<TerrainEdit>& edits) { // (#5621)
+    if (!listening) return;
+    for (TerrainEdit& e : edits) {
+        NetWriter w;
+        NetWrite(w, TerrainMsg(0, e));
+        NetReader r(w.bytes.data() + 1, w.bytes.size() - 1); // (past the message id)
+        MsgTerrainEdit m;
+        if (NetRead(r, m)) e = NetClient_ToEdit(m);
+        else printf("host: a terrain edit of %.1f m reach does not fit the wire: clients will not get it\n", e.radius);
+    }
+}
+void Host_BroadcastTerrainEdits(const Planetoid& body, const std::vector<TerrainEdit>& edits) {
+    for (const TerrainEdit& e : edits) Host_BroadcastTerrainEdit(body, e);
+}
+void Host_BroadcastBuiltPart(const Planetoid& body, const Plot& plot, const Part& part, bool newPlot) {
+    if (!listening) return;
+    MsgPlotEdit out; out.session = 0; out.body = body.netId; out.plot = plot.id;
+    if (newPlot) { // (sent with its first part: a join snapshot has no empty plot)
+        const Vector3 anchor = plot.origin.toFloat();
+        out.seq = 0; out.op = NetPartOp::NewPlot; out.anchor[0] = anchor.x; out.anchor[1] = anchor.y; out.anchor[2] = anchor.z;
+        SendToJoined(out);
+    }
+    out.seq = kPlotEditGroundSent; out.op = NetPartOp::Place;
+    out.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
     SendToJoined(out);
+}
+void Host_AnnounceRiftRepaired(const Planetoid& body, int end, const DVec3& at) { // (#3859) session 0: the host's own player did it
+    if (!listening || !hostWorld) return;
+    SendRiftChanges(*hostWorld); // the state first
+    MsgRiftResult res; res.code = NetRiftCode::Repaired; res.body = body.netId; res.end = (uint8_t)end;
+    TellRiftNear(*hostWorld, 0, res, at);
 }
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed) { // (#1429 PR 3) a host's own wrench or break: the clients hear it
     MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = NetPartOp::Form; out.body = body.netId; out.plot = plot.id; out.partIndex = (uint32_t)part; out.formed = formed ? 1 : 0;
+    SendToJoined(out);
+}
+void Host_BroadcastTubeFilter(const Planetoid& body, const Plot& plot, int runId, const std::vector<std::string>& filter) { // (#1695)
+    if (!listening) return;
+    MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = NetPartOp::TubeFilter; out.body = body.netId; out.plot = plot.id;
+    out.belt.id = (uint32_t)runId; out.belt.filter = filter;
+    SendToJoined(out);
+}
+void Host_BroadcastBelt(const Planetoid& body, const Plot& plot, const ConduitRun& run, bool removed) { // (#5877) as OnBeltRequest tells them
+    if (!listening) return;
+    MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = removed ? NetPartOp::BeltRemove : NetPartOp::BeltAdd; out.body = body.netId; out.plot = plot.id;
+    out.belt.id = (uint32_t)run.id;
+    if (!removed) {
+        out.belt.material = run.material;
+        for (const CInt3& p : run.points) { out.belt.points.push_back(p.x); out.belt.points.push_back(p.y); out.belt.points.push_back(p.z); }
+    }
     SendToJoined(out);
 }
 bool Host_Give(uint32_t session, const std::string& item, int count) {
@@ -4502,6 +5599,20 @@ bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as
     if (Planetoid* b = it->second.player.nearest) it->second.player.forward = b->dirToWorld(it->second.forwardLocal);
     return true;
 }
+void Host_TestSetPing(int ms) { testPingMs = ms; }
+bool Host_TestParryPress(uint32_t session) { // (#3685 tests) a parry tap now, as Combat_BlockStepFor notes one
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.survival.parryStartedAt = SimTime(); it->second.survival.parryLanded = false;
+    return true;
+}
+bool Host_TestKill(uint32_t session) {
+    auto it = remotes.find(session);
+    if (it == remotes.end() || it->second.survival.dead) return false;
+    SurvivalState& s = it->second.survival;
+    s.health = 0.0f; s.dead = true; s.deathTime = SimTime(); s.deaths++;
+    return true;
+}
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 float Host_TestLanding(uint32_t session, float impactSpeed) {
     auto it = remotes.find(session);
@@ -4509,7 +5620,7 @@ float Host_TestLanding(uint32_t session, float impactSpeed) {
     SurvivalState& s = it->second.survival;
     const SurvivalState saved = s;
     s.health = 100.0f; s.dead = false; s.invulnerable = false;
-    RemoteLanding(it->second, impactSpeed);
+    RemoteLanding(session, it->second, impactSpeed);
     const float lost = 100.0f - s.health;
     s = saved;
     return lost;
@@ -4603,7 +5714,7 @@ int Host_InstanceCount(uint32_t session, const std::string& item) {
 }
 bool Host_ForgetPlayers() {
     for (const Session& s : sessions) if (s.online) return false;
-    sessions.clear(); remotes.clear();
+    sessions.clear(); remotes.clear(); heldHits.clear();
     return true;
 }
 
@@ -4626,10 +5737,145 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "itemdata.h" // (#3472) a copy's record in the tests below
+#include "cavegas.h" // (#3668) a test pocket
+#include "rotationplot.h" // (#3839)
+#include <thread>
+// (#6929) A layout moving cells to new positions, with the same (id,data) totals, applies.
+TEST(HostServer, InvLayoutAcceptsPermutedCells) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 300 };
+    inv.grid()[1] = InvSlot{ "sword", 100, 0.0f, "q=1" };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = {}; m.cells[1] = {};
+    m.cells[5] = { "stone", 300, "" };
+    m.cells[6] = { "sword", 100, "q=1" };
+    EXPECT_TRUE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].id, "");
+    EXPECT_EQ(inv.grid()[5].id, "stone");
+    EXPECT_EQ(inv.grid()[5].centi, 300);
+    EXPECT_EQ(inv.grid()[6].id, "sword");
+    EXPECT_EQ(inv.grid()[6].data, "q=1");
+}
+// (#6929) A layout claiming more than the host holds is rejected and changes nothing.
+TEST(HostServer, InvLayoutRejectsExcess) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 300 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0].centi = 400;
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 300);
+}
+// (#6929) A data cell must hold exactly one unit (100 centi).
+TEST(HostServer, InvLayoutRejectsDataCentis) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "sword", 100, 0.0f, "q=1" };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0].centi = 200;
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 100);
+}
+// (#6929) A plain cell may not outgrow the stack limit or the largest held cell, even when totals match.
+TEST(HostServer, InvLayoutRejectsOversizedPlainCell) {
+    UnitTest::EnsureItemDB();
+    std::string block;
+    for (const ItemDef& d : itemDB.items()) if (d.kind == ItemKind::Block && !IsWildcardItem(d.id)) { block = d.id; break; }
+    ASSERT_FALSE(block.empty());
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ block, 25600 };
+    inv.grid()[1] = InvSlot{ block, 25600 };
+    inv.grid()[2] = InvSlot{ block, 25600 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = { block, 76800, "" }; // 768 units: over the 256-unit stack limit and over any held cell
+    m.cells[1] = {}; m.cells[2] = {};
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 25600);
+    EXPECT_EQ(inv.grid()[1].centi, 25600);
+    EXPECT_EQ(inv.grid()[2].centi, 25600);
+}
+// (#6929) Merging cells averages heat and freshness by amount.
+TEST(HostServer, InvLayoutAveragesHeatAndFreshnessByAmount) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 100, 1.0f, "", 1000 };
+    inv.grid()[1] = InvSlot{ "stone", 200, 0.0f, "", 0 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = { "stone", 300, "" };
+    m.cells[1] = {};
+    EXPECT_TRUE(ApplyInvLayout(inv, m));
+    EXPECT_NEAR(inv.grid()[0].heat, 1.0f / 3.0f, 0.001f);
+    EXPECT_EQ(inv.grid()[0].freshLeft, 333);
+}
+TEST(HostServer, OnlineMemberHealthReportsTheListenHostsOwnPlayer) {
+    const float before = LocalSession().survival.health;
+    LocalSession().survival.health = 42.0f;
+    float health = 0.0f;
+    EXPECT_TRUE(OnlineMemberHealth(PlayerId_Local(), health)) << "a listen host's own player is online";
+    EXPECT_FLOAT_EQ(health, 42.0f) << "with the local survival's health";
+    EXPECT_FALSE(OnlineMemberHealth("no-such-player-uuid", health)) << "an unknown uuid is offline";
+    LocalSession().survival.health = before;
+}
+TEST(HostServer, DeliverOverflowDropsAtFeet6951) {
+    Combat_Reset();
+    EXPECT_FALSE(Host_DropDeliverOverflow("terra", { 0, 60000, 0 }, "bob", "stone", 0.0, 0.0f, -1));
+    ASSERT_TRUE(Host_DropDeliverOverflow("terra", { 0, 60000, 0 }, "bob", "stone", 2.5, 0.0f, 3000));
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("terra", Vector3{ 0, 60000, 0 }, 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, "stone");
+    EXPECT_EQ(pile[0].centi, 250);
+    EXPECT_EQ(pile[0].freshLeft, 3000);
+    Combat_Reset();
+}
+TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
+    Plot p;
+    p.parts.push_back(Part{ PartType::AnchorStone, { 2, 0, 3 }, 0, 0 });
+    p.parts.push_back(Part{ PartType::Chest, { 4, 0, 4 }, 0, 0 });
+    p.parts.push_back(Part{ PartType::AnchorStone, { 0, 0, 0 }, 0, 0 });
+    const std::vector<Vector3> locals = LeyGrid_StoneLocals(p);
+    ASSERT_EQ(locals.size(), 2u);
+    EXPECT_EQ(locals[0].x, 1.25f);
+    EXPECT_EQ(locals[0].y, 0.25f);
+    EXPECT_EQ(locals[0].z, 1.75f);
+    EXPECT_EQ(locals[1].x, 0.25f);
+    EXPECT_EQ(locals[1].y, 0.25f);
+    EXPECT_EQ(locals[1].z, 0.25f);
+}
+TEST(HostServer, LeyGridSnapshotHasOneMessagePerSeenBody) {
+    leyGridSeen.clear();
+    leyGridSeen[77] = { Vector3{ 1.0f, 2.0f, 3.0f } };
+    leyGridSeen[78] = {};
+    const std::vector<MsgLeyGrid> msgs = LeyGrid_SnapshotMessages();
+    ASSERT_EQ(msgs.size(), 2u);
+    EXPECT_EQ(msgs[0].body, 77u);
+    EXPECT_EQ(msgs[0].permille, LeyGrid_Get(77).permille);
+    EXPECT_EQ(msgs[0].anchorCount, LeyGrid_Get(77).anchorCount);
+    EXPECT_EQ(msgs[1].body, 78u);
+    EXPECT_EQ(msgs[1].anchorCount, LeyGrid_Get(78).anchorCount);
+    leyGridSeen.clear();
+}
+
 TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
     EXPECT_TRUE(gInterestCentres.empty());
+}
+TEST(HostServer, StoppingClearsLeyGridSeen) {
+    leyGridSeen[42] = { Vector3{ 1.0f, 2.0f, 3.0f } };
+    Host_Stop();
+    EXPECT_TRUE(leyGridSeen.empty());
+}
+TEST(HostServer, ReportLeyAnchorCountReachesFactory) {
+    std::map<uint64_t, uint32_t> sent;
+    const uint64_t body = 987654321u;
+    Factory::Start(); Factory::Reset();
+    ReportLeyAnchorCount(body, 2, sent);
+    EXPECT_EQ(sent[body], 2u);
+    Factory::WaitTicks(1);
+    EXPECT_GE(Factory::LeyGridMana(body, 0), 200u);
+    const uint32_t mana = Factory::LeyGridMana(body, 0);
+    ReportLeyAnchorCount(body, 0, sent);
+    Factory::WaitTicks(1);
+    EXPECT_EQ(Factory::LeyGridMana(body, 0), mana);
+    Factory::Stop();
 }
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
@@ -4690,6 +5936,12 @@ TEST(HostServer, MachineStatesGoOutWhenTheStalledChange) {
     EXPECT_TRUE(ListOut(sent, std::vector<int>{ 3 })) << "a machine stopped stalling"; EXPECT_EQ(sent, (std::vector<int>{ 3 })) << "the list last sent is recorded";
     EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3 })) << "and nothing goes out again";
     EXPECT_TRUE(ListOut(sent, std::vector<int>{})) << "and it was taken away"; EXPECT_TRUE(sent.empty());
+}
+
+// (#1311) Only turning parts go out, signed, in tenths of RPM.
+TEST(HostServer, TurningPartsDropTheStillAndRoundToTenths) {
+    EXPECT_EQ(TurningParts({ { 1, 0.0f }, { 2, 32.0f }, { 3, -16.04f }, { 4, 0.04f } }),
+              (std::vector<std::pair<int32_t, int32_t>>{ { 2, 320 }, { 3, -160 } }));
 }
 
 // (#4325) TreePlantPieces chunks the plant list into pieces of at most kNetTreePlantsMax.
@@ -4800,6 +6052,13 @@ TEST(HostClaims, TheHostsOwnTeamCountsOnlineForDecay) {
     ASSERT_NE(make(hostTeam), 0u);
     s.online = false;
     EXPECT_EQ(Claims_Update(DecayOnlineTeams({ s }), away), 1) << "an offline session's team does not";
+    std::vector<std::string> names; // the graves' list
+    gHeadless = true;
+    AddHostName(names);
+    EXPECT_TRUE(names.empty()) << "a dedicated server has no player";
+    gHeadless = false;
+    AddHostName(names);
+    EXPECT_EQ(names.size(), 1u) << "a listen host's own name";
     gHeadless = was;
 }
 
@@ -4859,6 +6118,68 @@ TEST(HostLoadout, TheHeldItemCountsOnlyWhenThePlayerHasIt) {
     EXPECT_EQ(HeldItem(id + 1), "") << "no such session";
     remotes.erase(id);
     sessions.pop_back();
+}
+
+// (#5840) A remote's stagger ends by the sim time passed, so a later hit staggers him again, and worn poise comes back.
+TEST(HostDefence, RemoteStaggerEndsAndPoiseRecovers) {
+    ASSERT_TRUE(Combat3_On());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5840u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    DamageEvent heavy; heavy.amount = 1.0f; heavy.poise = 1000.0f;
+    auto pass = [&](int seconds) { r.tick = SimTick() - seconds * kSimHz; StepRemotes(world); };
+    EXPECT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    pass(2); // the stagger ends
+    EXPECT_FALSE(Poise_Staggered(r.survival.poise));
+    pass(2); // and the immune window after it
+    EXPECT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    EXPECT_EQ(r.survival.staggers, 2);
+    pass(2); pass(2);
+    DamageEvent light; light.amount = 1.0f; light.poise = 5.0f;
+    Combat_DamageFor(r.survival, r.player, light);
+    EXPECT_LT(r.survival.poise.value, r.survival.poise.max);
+    pass(10);
+    EXPECT_FLOAT_EQ(r.survival.poise.value, r.survival.poise.max);
+    remotes.erase(id);
+}
+
+// (#5840) A staggered remote walks at the stagger slow on the host, as the local path does.
+TEST(HostDefence, RemoteStaggerSlowsHostWalk) {
+    ASSERT_TRUE(Combat1_On());
+    ASSERT_TRUE(Combat3_On());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5841u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    auto walk = [&] {
+        MsgInput m; m.held = 1ull << (int)Act::Forward; m.tick = (uint32_t)SimTick();
+        r.inputs.push_back(m);
+        r.tick = SimTick() - 1;
+        StepRemotes(world);
+    };
+    walk();
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 1.0f);
+    DamageEvent heavy; heavy.amount = 1.0f; heavy.poise = 1000.0f;
+    ASSERT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    walk(); // one tick: the stagger is still on
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, PoiseTune::kPlayerStaggerSlow);
+    remotes.erase(id);
+}
+
+TEST(HostDefence, RemoteStaggerSentOnceFromStepRemotes) { // (#5840) a stagger from a non-ApplyRemoteHit source is reported once
+    ASSERT_TRUE(Combat3_On());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5842u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    DamageEvent heavy; heavy.amount = 1.0f; heavy.poise = 1000.0f;
+    ASSERT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    StepRemotes(world);
+    EXPECT_EQ(r.staggersSent, 1);
+    StepRemotes(world); // no new stagger: not sent again
+    EXPECT_EQ(r.staggersSent, 1);
+    remotes.erase(id);
 }
 
 // (#5300) A remote's strain and taint fade on the server by the sim time passed, with no input from it.
@@ -4939,6 +6260,107 @@ TEST(HostMagic, RemotePoolRefillsOnTheServer) {
     world.objects.clear();
 }
 
+// (#3668) The server's survival step for a joined player in a CO2 pocket: 3x the oxygen drain, 1x with the draught or the affix.
+TEST(HostMagic, GasProtectionReachesAJoinedPlayer) {
+    ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Armour_Load());
+    CaveGas_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("gas", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    CaveGasPocket p; p.centre = { 0, 101.0f, 0 }; p.up = { 0, 1, 0 }; p.radius = 10.0f; p.kind = CaveGasKind::CO2;
+    CaveGas_TestAdd(*body, p);
+    const uint32_t id = 0xF3668u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    r.player.position = DVec3(0.0, 100.0, 0.0);
+    auto used = [&] {
+        r.survival.oxygen = 100.0f;
+        RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+        EXPECT_TRUE(r.survival.inGas);
+        EXPECT_FALSE(r.survival.breathable);
+        return 100.0f - r.survival.oxygen;
+    };
+    const float normal = r.survival.oxygenDrainPerSec / Potion_Suit(r.potions, r.suitStats).oxygen;
+    EXPECT_NEAR(used(), 3.0f * normal, 1e-3f);
+    r.potions.left[(int)PotionEffect::GasFilter] = 30.0f;
+    EXPECT_NEAR(used(), normal, 1e-3f) << "the draught";
+    r.potions.left.clear();
+    Armour_Dress(r.survival.worn, "leather");
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", "gas_filter:1000");
+    EXPECT_NEAR(used(), normal, 1e-3f) << "the affix on the server's copy of the worn armour";
+    remotes.erase(id);
+    world.objects.clear();
+    CaveGas_Reset();
+}
+
+// (#3668) The server's survival step for a joined player in vacuum: the 60 s grace lapses without a rating, the affix on the
+// server's copy of the worn armour (or the draught) holds it, and taking the affix off restarts the grace.
+TEST(HostMagic, VacuumRatingReachesAJoinedPlayer) {
+    ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Armour_Load());
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear(); // no atmosphere on the shared scene, so the player is in vacuum
+    Remote& r = remotes[0xF3669u];
+    r.player.position = DVec3(0.0, 100.0, 0.0);
+    auto step61 = [&] {
+        r.survival.health = 100.0f; r.survival.oxygen = 100.0f; r.survival.vacuumTime = 0.0f;
+        for (int i = 0; i < 61; ++i) RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+        return r.survival.health;
+    };
+    step61();
+    EXPECT_TRUE(r.survival.inVacuum);
+    EXPECT_LT(step61(), 99.0f); // the 60 s grace lapses
+    Armour_Dress(r.survival.worn, "leather");
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", "vacuum_seal:1000");
+    EXPECT_FLOAT_EQ(step61(), 100.0f) << "the affix on the server's copy of the worn armour";
+    EXPECT_LT(r.survival.oxygen, 100.0f); // a rating is not air
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", ""); // taking it off starts the grace
+    r.survival.health = 100.0f; r.survival.oxygen = 100.0f; // vacuumTime stays as it is (0)
+    for (int i = 0; i < 60; ++i) RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+    EXPECT_FLOAT_EQ(r.survival.health, 100.0f);
+    RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+    EXPECT_LT(r.survival.health, 99.0f);
+    r.potions.left[(int)PotionEffect::VacuumSeal] = 100.0f; // the draught on the server
+    EXPECT_FLOAT_EQ(step61(), 100.0f);
+    EXPECT_LT(r.survival.oxygen, 100.0f);
+    r.potions.left.clear();
+    remotes.erase(0xF3669u);
+    world.objects.clear();
+}
+
+// (#3906) A joined player's food ages on the server; the rot and the freshness reach the client's copy by the deltas.
+TEST(HostServer, AJoinedPlayersFoodSpoilsAndItsClientFollows) {
+    Remote r;
+    r.inventory.addAmount("berries", 3.0, 0.0f, true, 100);
+    Inventory client;
+    ApplyInventoryDelta(client, MsgInventoryDelta{ "berries", 3.0 }); // (a full shelf life until the server says)
+    NetWriter w; NetWrite(w, ItemDelta(r.inventory, "berries", 1.0));
+    NetReader rd(w.bytes.data() + 1, w.bytes.size() - 1);
+    MsgInventoryDelta d;
+    ASSERT_TRUE(NetRead(rd, d));
+    EXPECT_EQ(d.fresh, 100);
+    d.amount = 0.0;
+    ApplyInventoryDelta(client, d);
+    EXPECT_EQ(client.freshOf("berries"), 100);
+
+    SpoilRemote(0, r, 40);
+    client.ageMirror(40);
+    EXPECT_EQ(r.inventory.freshOf("berries"), 60);
+    EXPECT_EQ(client.freshOf("berries"), 60) << "in step between deltas";
+
+    client.ageMirror(1000);
+    EXPECT_EQ(client.amount("berries"), 3.0) << "a client never rots its own copy";
+    SpoilRemote(0, r, 60);
+    EXPECT_EQ(r.inventory.amount("berries"), 0.0);
+    EXPECT_EQ(r.inventory.amount("rot"), 3.0);
+    ApplyInventoryDelta(client, ItemDelta(r.inventory, "berries", -3.0));
+    ApplyInventoryDelta(client, ItemDelta(r.inventory, "rot", 3.0));
+    EXPECT_EQ(client.amount("berries"), 0.0);
+    EXPECT_EQ(client.amount("rot"), 3.0);
+}
+
 // (#5327) The server counts a study only for a sighted player, on a target it finds itself, and not twice in one hold.
 TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
     ASSERT_TRUE(Magic_Enabled());
@@ -4979,10 +6401,41 @@ TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
     world.objects.clear();
 }
 
+TEST(HostMagic, SpendItemIsCheckedByTheServer) {
+    ASSERT_TRUE(Magic_Enabled());
+    ASSERT_TRUE(remotes.empty());
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Tome_Load());
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("spend", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const uint32_t id = 0xF5329u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    r.player.position = DVec3(0.0, 101.0, 0.0);
+    r.inventory.add("iron_ingot", 2);
+    Session s; s.id = id; s.uuid = PlayerId_FromName("unit-spend"); sessions.push_back(s);
+    const int team = Teams_CreateSolo(s.uuid, "unit-spend");
+    EXPECT_FALSE(Host_SpendItem(world, id, r, "iron_ingot")) << "no research_table page";
+    EXPECT_EQ(r.inventory.count("iron_ingot"), 2);
+    EXPECT_TRUE(r.magic.aspects.empty());
+    Tome_Team(team).pages.insert("research_table");
+    EXPECT_FALSE(Host_SpendItem(world, id, r, "iron_ingot")) << "no table nearby";
+    EXPECT_EQ(r.inventory.count("iron_ingot"), 2);
+    EXPECT_TRUE(r.magic.aspects.empty());
+    sessions.pop_back();
+    remotes.erase(id);
+    world.objects.clear();
+}
+
 // (#5327) The first find, the shrine's night and a circle's hand-take change the server's copy of a joined player.
 TEST(HostMagic, FindShrineAndCircleStrainAreTheServers) {
     ASSERT_TRUE(Magic_Enabled());
     ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Tome_Load()); // aspects: Transmute_Points / Transmute_HandStrain read Aspects_Of
     ASSERT_TRUE(Transmute_Load());
     UnitTest::EnsureItemDB();
     static const auto field = std::make_shared<PlanetField>(7u, 47000.0f, false); // start-planet size: a small one has no ley node
@@ -5079,6 +6532,162 @@ TEST(HostDefence, RemoteParryPaysXp) {
     remotes.erase(id);
 }
 
+TEST(HostServer, MachinePlacePaysOnceAcrossSaveRoundTrip) { // (#3361) joined place pays once; a removal blocks the next place, even across a record write/read
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const uint32_t id = 81;
+    Remote& r = remotes[id];
+    auto xp = [&] { auto it = r.skills.xp.find("engineering"); return it == r.skills.xp.end() ? 0.0 : it->second; };
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp(), 5.0 * worldXpRate, 1e-9) << "first place of type 7 pays 5 XP";
+    RemoteNoteMachineRemoved(id, 7);
+    { SkillState loaded; std::istringstream in(Skills_SaveText(r.skills)); std::string line; while (std::getline(in, line)) EXPECT_TRUE(Skills_LoadLine(loaded, line.c_str())); r.skills = loaded; } // a player-record write and read
+    double before = xp();
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp() - before, 0.0, 1e-9) << "re-placing a removed type 7 pays 0, credit kept across the save";
+    before = xp();
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp() - before, 5.0 * worldXpRate, 1e-9) << "the one credit is spent, so the next place pays again";
+    r.creative = true;
+    RemoteNoteMachineRemoved(id, 9);
+    before = xp();
+    RemoteMachinePlace(id, 9);
+    EXPECT_NEAR(xp() - before, 0.0, 1e-9) << "creative pays nothing";
+    r.creative = false;
+    RemoteMachinePlace(id, 9);
+    EXPECT_NEAR(xp() - before, 5.0 * worldXpRate, 1e-9) << "the creative removal spent no credit";
+    remotes.erase(id);
+}
+
+// (#3685) A held hit is judged when due, against the press that arrived meanwhile; a dead defender's is dropped.
+TEST(HostDefence, HeldHitWaitsForTheDefender) {
+    if (!Combat4_On()) return;
+    const uint32_t id = 78;
+    Remote& r = remotes[id];
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    const double now = SimTime();
+    HoldRemoteHit(id, e, nullptr, now + 0.1);
+    ResolveHeldHits(now);
+    EXPECT_EQ(heldHits.size(), 1u) << "not due";
+    r.survival.parryStartedAt = now + 0.05; // after the strike
+    ResolveHeldHits(now + 0.1);
+    EXPECT_TRUE(heldHits.empty());
+    EXPECT_EQ(r.survival.parries, 1);
+    const float health = r.survival.health;
+    HoldRemoteHit(id, e, nullptr, now + 0.1);
+    r.survival.dead = true;
+    ResolveHeldHits(now + 0.1);
+    EXPECT_TRUE(heldHits.empty());
+    EXPECT_FLOAT_EQ(r.survival.health, health);
+    r.survival.dead = false; r.survival.parryStartedAt = -1e9;
+    HoldRemoteHit(id, e, nullptr, now + 0.1);
+    ResolveHeldHits(now, id); // leaving: it lands at once
+    EXPECT_TRUE(heldHits.empty());
+    EXPECT_LT(r.survival.health, health);
+    remotes.erase(id);
+}
+// (#3685) Disconnect: Drop resolves only the leaving session's held hits (due far ahead), then erases it; the other player's hit stays held.
+TEST(HostDefence, DropResolvesOnlyTheLeavingPlayersHeldHits) {
+    if (!Combat4_On()) return;
+    const uint32_t id1 = 0xD9001, id2 = 0xD9002, conn = 0xD9001;
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    const double now = SimTime();
+    remotes.erase(id1); remotes.erase(id2);
+    Remote& r1 = remotes[id1]; Remote& r2 = remotes[id2];
+    const float health2 = r2.survival.health;
+    Session s1; s1.id = id1; s1.name = "leaver"; s1.conn = conn; s1.online = true;
+    Session s2; s2.id = id2; s2.name = "stayer"; s2.conn = 0xD9002; s2.online = true;
+    sessions.push_back(s1); sessions.push_back(s2);
+    Peer p; p.session = id1; p.joined = true; peers[conn] = p;
+    HoldRemoteHit(id1, e, nullptr, now + 60.0);
+    HoldRemoteHit(id2, e, nullptr, now + 60.0);
+    ASSERT_EQ(heldHits.size(), 2u);
+    Drop(conn, NetBye::Quit);
+    EXPECT_EQ(heldHits.size(), 1u) << "only the leaver's held hit was resolved";
+    EXPECT_EQ(heldHits[0].session, id2);
+    EXPECT_EQ(remotes.find(id1), remotes.end()) << "the leaver is erased after its hits land";
+    EXPECT_FLOAT_EQ(remotes[id2].survival.health, health2) << "the stayer's hit has not landed";
+    remotes.erase(id2);
+    sessions.erase(std::remove_if(sessions.begin(), sessions.end(), [&](const Session& s) { return s.id == id1 || s.id == id2; }), sessions.end());
+    peers.erase(conn);
+    heldHits.clear();
+}
+
+// (#3685) A held hit takes a dodge or a block from the strike or from the judging time (Planner, board 16480).
+TEST(HostDefence, HeldHitKeepsEarlyDodgeAndBlock) {
+    if (!Combat4_On()) return;
+    enum class Def { None, Dodge, Block };
+    enum class When { Early, Late };
+    const uint32_t id = 79;
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    // One strike at `rtt`; Early: the defence is up at the strike and over after it; Late: it starts after the strike.
+    struct Out { RemoteHit atStrike; float lost, spent; };
+    auto run = [&](int rtt, Def def, When when) {
+        remotes.erase(id);
+        Remote& r = remotes[id];
+        r.player.position = DVec3{ 0, 0, 0 }; r.player.up = Vector3{ 0, 1, 0 }; r.player.forward = Vector3{ 0, 0, 1 };
+        auto set = [&](bool on) {
+            if (def == Def::Dodge) r.survival.dodgeInvuln = on ? DefenseTune::kDodgeInvuln : 0.0f;
+            if (def == Def::Block) r.survival.blocking = on;
+        };
+        const float health = r.survival.health, stamina = r.survival.stamina;
+        Host_TestSetPing(rtt);
+        set(when == When::Early);
+        Out o; o.atStrike = RemoteStrike(id, e);
+        if (rtt > 0) {
+            EXPECT_EQ(heldHits.size(), 1u) << "held";
+            set(when == When::Late);
+            ResolveHeldHits(SimTime() + Combat_ParryHoldSec(rtt));
+        }
+        EXPECT_TRUE(heldHits.empty());
+        o.lost = health - r.survival.health; o.spent = stamina - r.survival.stamina;
+        return o;
+    };
+    for (int rtt : { 150, 200 }) {
+        const Out none = run(rtt, Def::None, When::Early);
+        EXPECT_GT(none.lost, 0.0f) << "neither: the full hit";
+        EXPECT_FLOAT_EQ(none.spent, 0.0f);
+        const Out atOnce = run(0, Def::Block, When::Early);
+        for (When when : { When::Early, When::Late }) {
+            EXPECT_FLOAT_EQ(run(rtt, Def::Dodge, when).lost, 0.0f) << "dodge, rtt " << rtt << " late " << (when == When::Late);
+            const Out block = run(rtt, Def::Block, when);
+            EXPECT_FLOAT_EQ(block.lost, atOnce.lost) << "block, rtt " << rtt << " late " << (when == When::Late);
+            EXPECT_FLOAT_EQ(block.spent, atOnce.spent) << "charged once";
+            EXPECT_LT(block.lost, none.lost);
+        }
+    }
+    // RTT 0: judged at the strike, nothing held; a defence raised after it does nothing.
+    const Out early = run(0, Def::Dodge, When::Early), late = run(0, Def::Dodge, When::Late);
+    EXPECT_TRUE(early.atStrike.known); EXPECT_TRUE(early.atStrike.dodged);
+    EXPECT_TRUE(late.atStrike.known); EXPECT_FALSE(late.atStrike.dodged);
+    EXPECT_TRUE(run(0, Def::Block, When::Early).atStrike.blocked);
+    EXPECT_FALSE(run(0, Def::Block, When::Late).atStrike.blocked);
+    Host_TestSetPing(-1);
+    remotes.erase(id);
+}
+
+// (#3685) Held hits: parry, then dodge, then block; blocking and facing come from one moment.
+TEST(HostDefence, HeldHitOrderAndOneMoment) {
+    if (!Combat4_On()) return;
+    SurvivalState sv; Player p;
+    p.position = DVec3{ 0, 0, 0 }; p.up = Vector3{ 0, 1, 0 }; p.forward = Vector3{ 0, 0, 1 };
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    const double now = SimTime();
+    StrikeDefence both; both.dodging = true; both.guarding = true; both.shieldStops = 0.75f;
+    sv.parryStartedAt = now - 0.05;
+    const DamageResult parried = Combat_DamageFor(sv, p, e, nullptr, now, &both);
+    EXPECT_TRUE(parried.parried); EXPECT_FALSE(parried.dodged); EXPECT_FALSE(parried.blocked);
+    sv.parryStartedAt = -1e9; sv.parryLanded = false;
+    const DamageResult dodged = Combat_DamageFor(sv, p, e, nullptr, now, &both);
+    EXPECT_TRUE(dodged.dodged); EXPECT_FALSE(dodged.blocked);
+    EXPECT_FLOAT_EQ(sv.stamina, 100.0f) << "a dodged hit charges no block";
+    // At the strike: blocking, facing away. At judging: facing it, block down.
+    sv.blocking = true; p.forward = Vector3{ 0, 0, -1 };
+    const StrikeDefence away = Combat_DefenceNow(sv, p, e);
+    EXPECT_FALSE(away.guarding);
+    sv.blocking = false; p.forward = Vector3{ 0, 0, 1 };
+    EXPECT_FALSE(Combat_DamageFor(sv, p, e, nullptr, now, &away).blocked);
+}
+
 TEST(HostStatus, TheHitByteCarriesTheStatusTheHitBrings) {
     DamageEvent heat; heat.type = DamageType::Heat;
     EXPECT_EQ((int)Host_DamageStatusByte(heat), (int)StatusKind::Burn);
@@ -5101,13 +6710,74 @@ TEST(HostStatus, RemoteStatusTimersDecayHere) {
     remotes.erase(id);
 }
 
-TEST(HostDefence, ParryWidenIsZeroWithoutAKnownPing) {
-    // (#3685) No session: no connection, no widening.
-    EXPECT_FLOAT_EQ(Host_ParryWidenFor(0xF3685u), 0.0f) << "no such session";
+TEST(HostStatus, RemoteStatusDamageLandsUnlessInvulnerable) {
+    const uint32_t id = 0xF4022;
+    Remote& r = remotes[id];
+    r.survival.health = 100.0f;
+    r.survival.status.poison = 5.0f;
+    Host_StepRemoteStatus(r, 2.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - 2.0f * StatusTune::kPoisonDps, 1e-4f);
+    EXPECT_STREQ(r.survival.lastHarm, "poison");
+    r.survival.invulnerable = true; // creative
+    const float before = r.survival.health;
+    Host_StepRemoteStatus(r, 2.0f);
+    EXPECT_FLOAT_EQ(r.survival.health, before);
+    EXPECT_NEAR(r.survival.status.poison, 1.0f, 1e-4f) << "the timer still runs";
+    remotes.erase(id);
+}
+
+TEST(HostStatus, RemoteStatusSpeedFollowsChillAndReturnsToOne) {
+    const uint32_t id = 0xF4023;
+    Remote& r = remotes[id];
+    r.survival.status.chill = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 0.7f);
+    Host_StepRemoteStatus(r, 1.5f); // chill expires
+    EXPECT_FLOAT_EQ(r.survival.status.chill, 0.0f);
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 1.0f);
+    remotes.erase(id);
+}
+
+TEST(HostStatus, RemoteStatusBurnAndBleedDamageLand) {
+    const uint32_t id = 0xF4024;
+    Remote& r = remotes[id];
+    r.survival.health = 100.0f;
+    r.survival.status.burn = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - StatusTune::kBurnDps, 1e-4f);
+    EXPECT_STREQ(r.survival.lastHarm, "burn");
+    r.survival.status.bleed = 2.0f;
+    r.survival.status.bleedStacks = 1;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - 2.0f * StatusTune::kBurnDps - StatusTune::kBleedDps, 1e-4f); // burn still active on second step
+    EXPECT_STREQ(r.survival.lastHarm, "bleed");
+    remotes.erase(id);
+}
+
+TEST(HostDefence, ParryHoldIsZeroWithoutAKnownPing) {
+    // (#3685) No session: no connection, no hold.
+    EXPECT_FLOAT_EQ(Host_ParryHoldFor(0xF3685u), 0.0f) << "no such session";
     // A session with a connection but no transport (unit tests never init GameNetworkingSockets): ping unknown, 0.
     const uint32_t id = 0xF3686u; Session s; s.id = id; s.online = true; s.conn = 999u; sessions.push_back(s);
-    EXPECT_FLOAT_EQ(Host_ParryWidenFor(id), 0.0f) << "connection, unknown ping";
+    EXPECT_FLOAT_EQ(Host_ParryHoldFor(id), 0.0f) << "connection, unknown ping";
     sessions.pop_back();
+}
+
+// (#5637) A joined player's rules, as their message sets them, on kill loot: stone left, ore kept up to 2.
+TEST(HostLoot, AJoinedKillersPickupRulesApply) {
+    const uint32_t id = 0xF5637;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    SetPickupRules(r.inventory.pickup, MsgPickupRules{ { { "stone", 0 }, { "iron_ore", 2 }, { "no_such_item", 0 } } });
+    EXPECT_EQ(r.inventory.pickup.keepUpTo.size(), 2u);
+    CreditKill(id, 1, { { "stone", 3 }, { "iron_ore", 3 }, { "oak_log", 3 } }, {});
+    CreditKill(id, 1, { { "stone", 3 }, { "iron_ore", 3 } }, {});
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 0.0);
+    EXPECT_DOUBLE_EQ(r.inventory.amount("iron_ore"), 2.0);
+    EXPECT_DOUBLE_EQ(r.inventory.amount("oak_log"), 3.0);
+    CreditKill(id, 1, {}, { InvSlot{ "stone", 300 } }); // a thief's returned goods come back whatever the rules say
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 3.0);
+    remotes.erase(id); sessions.pop_back();
 }
 
 // (#3474) A joined player's kill credit: the drops go into the bag the server keeps for them.
@@ -5240,6 +6910,15 @@ TEST(HostGraves, ResendWhenAPlayerWalksIntoRange) {
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
     gSameTeam = prev;
+}
+
+TEST(HostDamage, FeedbackCarriesStagger) { // (#5840) the host tells the client when a hit broke poise
+    DamageEvent e; e.amount = 12.0f; e.type = DamageType::Blunt;
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    DamageResult broke; broke.dealt = 12.0f; broke.staggered = true;
+    EXPECT_EQ(Host_DamageMsgFeedback(e, broke, body, Vector3{ 0, 0, 0 }).stagger, 1);
+    DamageResult held; held.dealt = 12.0f;
+    EXPECT_EQ(Host_DamageMsgFeedback(e, held, body, Vector3{ 0, 0, 0 }).stagger, 0);
 }
 
 // (#3907) The feedback message carries the server's roll and the shove the hit added.
@@ -5506,5 +7185,101 @@ TEST(HostGuard, AStallsBacklogIsNotAFloodButABurstThatArrivedAtOnceIs) {
         OnMessage(UnitTest::FieldOnlyScene(), NetMessage{ conn, w.bytes, 0.0 }, kNow);
     EXPECT_EQ(Host_GuardKicks(), kicks + 1);
     peers.erase(conn); remotes.erase(id);
+}
+#ifdef RAYLIBGAME_GNS // (no transport without it)
+// (#3839) A drive that will not lift tells a joined player nearby why, over the loopback transport.
+TEST(HostContraption, AJoinedPlayerHearsWhyADriveWillNotLift) {
+    std::string error;
+    ASSERT_TRUE(Net_Init(error)) << error;
+    ASSERT_TRUE(Net_Host(27991));
+    const uint32_t client = Net_Connect("127.0.0.1:27991");
+    ASSERT_NE(client, 0u);
+    std::vector<uint32_t> incoming;
+    const auto pump = [](const auto& done) {
+        const double until = GetTime() + 30.0;
+        for (int i = 0; i < 6000 && !done() && GetTime() < until; ++i) { Net_Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        return done();
+    };
+    ASSERT_TRUE(pump([&] { Net_TakeNewIncoming(incoming); return !incoming.empty() && Net_IsConnected(client); }));
+    const uint32_t conn = incoming.front();
+
+    Scene& world = UnitTest::FieldOnlyScene();
+    Contraption_Reset();
+    world.objects.clear();
+    auto* b = new Planetoid("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    b->netId = 383901;
+    b->plots = std::make_unique<PlotSet>();
+    Plot* plot = b->plots->createAt(7u, { 0.0f, 160.0f, 0.0f });
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    world.objects.push_back(std::unique_ptr<Object>(b));
+    plot->place({ PartType::Piston, { 0, 0, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+    plot->place({ PartType::Cube, { 1, 0, 0 }, 0, 1, 3 });
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*plot, b->netId, 0, c));
+    plot->remove(1); // nothing left to push
+
+    const uint32_t id = 0xF3839u;
+    peers[conn].session = id; peers[conn].joined = true;
+    Remote& rm = remotes[id];
+    rm.player.nearest = b;
+    rm.player.position = b->toWorldD(DVec3(plot->toBody({ 0.0f, 0.0f, 0.0f })));
+    Scene* const hostWas = hostWorld;
+    hostWorld = nullptr; // RemoteLocal's fallback: the position above
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Host;
+    gContraptionSpeed = [](uint64_t, uint32_t, int, int& milli) { milli = 17 * kPistonMilliPerUnit; return true; };
+    gContraptionRefused = [](const Contraption& d, const char* why) { SendContraptionRefusal(d, why); };
+    for (int i = 0; i < 3 * kPistonRetryTicks; ++i) Contraption_UpdateWorld(world);
+
+    std::vector<std::string> heard;
+    std::vector<NetMessage> in;
+    const auto take = [&] {
+        in.clear();
+        Net_Receive(in, 16);
+        for (const NetMessage& m : in) {
+            if (m.conn != client || m.data.empty() || m.data[0] != (uint8_t)NetMsg::Chat) continue;
+            NetReader r(m.data.data() + 1, m.data.size() - 1);
+            MsgChat chat;
+            if (NetRead(r, chat)) heard.push_back(chat.text);
+        }
+        return !heard.empty();
+    };
+    EXPECT_TRUE(pump(take));
+    for (int i = 0; i < 40; ++i) { Net_Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); take(); }
+
+    gContraptionRefused = nullptr; gContraptionSpeed = nullptr; gNetRole = was; hostWorld = hostWas;
+    peers.erase(conn); remotes.erase(id);
+    Contraption_Reset();
+    world.objects.clear();
+    Net_Close(client); Net_Close(conn);
+    Net_Shutdown();
+    EXPECT_EQ(heard, (std::vector<std::string>{ "Nothing to move" })) << "once, not once a retry";
+}
+#endif
+
+// (#3134) Relay byte count: 20 ms frames, 50/s, nominal 60-byte Opus frame (24 kbit/s).
+TEST(HostServer, VoiceRelayBytesForFourAndEightPlayersAndNothingBeyondFiftyMetres) {
+    const MsgVoiceChat frame{ 1, 1, kNetVoiceContinue, std::vector<uint8_t>(60, 7) };
+    NetWriter w; NetWrite(w, frame);
+    const size_t frameBytes = w.bytes.size(); // id + from + seq + talk + varu length + opus
+    EXPECT_EQ(frameBytes, 71u);
+    const auto perListenerPerSecond = [&](int players) {
+        std::vector<VoiceListener> all;
+        for (int i = 0; i < players; ++i) all.push_back(VoiceListener{ true, (uint32_t)(i + 1), 42, Vector3{ (float)(i * 7), 0, 0 }, 1.0 }); // 7 m apart: all 8 within 50 m
+        const size_t oneSpeaker = VoiceRelayFrameBytes(frame, 42, Vector3{ 0, 0, 0 }, all);
+        EXPECT_EQ(oneSpeaker, (size_t)(players - 1) * frameBytes) << "every other player in range gets the frame";
+        return (size_t)(players - 1) * frameBytes * 50; // 50 frames/s
+    };
+    const size_t four = perListenerPerSecond(4), eight = perListenerPerSecond(8);
+    printf("voice relay: 4 players = %zu bytes/listener/s, 8 players = %zu bytes/listener/s\n", four, eight);
+    EXPECT_EQ(four, 3u * 71u * 50u);
+    EXPECT_EQ(eight, 7u * 71u * 50u);
+    const auto only = [&](const VoiceListener& l) { return VoiceRelayFrameBytes(frame, 42, Vector3{ 0, 0, 0 }, { l }); };
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 51, 0, 0 }, 1.0 }), 0u) << "51 m: nothing";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 50, 0, 0 }, 1.0 }), frameBytes) << "50 m exactly: in range";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 30, 0, 0 }, 2.0 }), 0u) << "scale doubles the distance";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 43, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "another body";
+    EXPECT_EQ(only(VoiceListener{ false, 2, 42, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "not joined";
+    EXPECT_EQ(only(VoiceListener{ true, 1, 42, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "the speaker";
 }
 #endif

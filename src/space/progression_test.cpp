@@ -186,12 +186,32 @@ namespace {
         if (GetTime() < nextStrike) return true; // between strikes: the step still collects
         const std::string cls = heldClass, mat = heldMaterial;
         if (!Hold("tool_hammer", hammerHead)) return false;
+        // (#5374) What is really held when the strike lands: the preferred cell's head material, not the name asked for.
+        std::string heldHead;
+        if (inventory.preferred >= 0 && inventory.preferred < Inventory::kCells)
+            heldHead = Composed_HeadOf("tool_hammer", inventory.grid()[inventory.preferred].data);
         const AnvilStrike r = BuildTool_StrikeAnvil(body->id, plot->id, parts["anvil"]);
         if (!cls.empty() && cls != "tool_hammer") Hold(cls, mat);
-        if (r == AnvilStrike::Ok) { nextStrike = GetTime() + 0.45; return true; }
+        if (r == AnvilStrike::Ok) {
+            nextStrike = GetTime() + 0.45;
+            static std::set<std::string> landed;
+            if (landed.insert(hammerHead + ":" + heldHead).second) {
+                const MachineView v = Factory::View(body->id, plot->id, parts["anvil"]);
+                printf("bench: progression: first %s hammer strike landed (held head %s, anvil job %s, %s %d/%d, in [%s], out [%s])\n",
+                       hammerHead.c_str(), heldHead.c_str(), Factory::AnvilJobItem(body->id, plot->id, parts["anvil"]).c_str(),
+                       v.valid ? MachineStatusName(v.status) : "no view", v.progress, v.duration, v.input.c_str(), v.output.c_str());
+            }
+            return true;
+        }
         static std::set<std::string> said;
-        if (said.insert(hammerHead + (r == AnvilStrike::NoHammer ? ":none" : ":weak")).second)
-            printf("bench: progression: the anvil refused a %s hammer (%s)\n", hammerHead.c_str(), r == AnvilStrike::NoHammer ? "no hammer" : "too weak");
+        const std::string key = hammerHead + ":" + heldHead + (r == AnvilStrike::NoHammer ? ":none" : ":weak");
+        if (said.insert(key).second) {
+            const MachineView v = Factory::View(body->id, plot->id, parts["anvil"]);
+            printf("bench: progression: the anvil refused a %s hammer (held %s with a %s head, strike %s, anvil job %s, %s %d/%d, in [%s], out [%s])\n",
+                   hammerHead.c_str(), "tool_hammer", heldHead.c_str(), r == AnvilStrike::NoHammer ? "no hammer" : "too weak",
+                   Factory::AnvilJobItem(body->id, plot->id, parts["anvil"]).c_str(),
+                   v.valid ? MachineStatusName(v.status) : "no view", v.progress, v.duration, v.input.c_str(), v.output.c_str());
+        }
         return false;
     }
     // Dig points around the start at a depth until `want` of an item are held.
@@ -942,7 +962,7 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
         if (!field || !body->trees) { printf("bench: --test-progression needs the planet\n"); return -1; }
         inventory.clear();
         sentTo.clear(); refused = false;
-        gFactoryDeliver = [](uint32_t to, const std::string& item, double amount, float heat, const std::string&) { Returned(to, item, amount, heat); };
+        gFactoryDeliver = [](uint32_t to, const std::string& item, double amount, float heat, const std::string&, int64_t) { Returned(to, item, amount, heat); };
         QuestBook_SetTier(0);
         Factory::SetSpeed(60);
         home = body->toLocalOf(player.position, world.renderOrigin);

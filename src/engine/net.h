@@ -17,6 +17,8 @@
 enum class NetRole { Offline, Host, Client };
 inline NetRole gNetRole = NetRole::Offline;
 inline bool Net_IsAuthority() { return gNetRole != NetRole::Client; }
+// (#6823) A joined client has no local save to load; only Offline and Host may run an in-game (F9) load.
+inline bool InGameLoadAllowed(NetRole role) { return role != NetRole::Client; }
 enum class NetMsg : uint8_t;
 
 struct NetMessage {
@@ -55,8 +57,10 @@ void Net_NoteSendRefused(uint32_t conn, const void* data, uint32_t size, bool re
 int Net_SendFailures();
 std::string Net_SendFailureSummary();
 // (#1836) The transport's queue on a connection (bytes) and its ping: false where unknown (no GNS, or not connected).
-struct NetQueueStatus { int pendingReliable = 0, pendingUnreliable = 0, sentUnacked = 0, pingMs = -1; };
+struct NetQueueStatus { int pendingReliable = 0, pendingUnreliable = 0, sentUnacked = 0, pingMs = -1; float connectionQuality = -1.0f, sentBytesPerSec = 0.0f, recvBytesPerSec = 0.0f; };
 bool Net_QueueStatus(uint32_t conn, NetQueueStatus& out);
+// (#2357) One debug-UI line for a connection: ping, loss % from connectionQuality, and up/down byte rates. Pure; pingMs < 0 or connectionQuality < 0 shows "--".
+std::string Net_FormatConnStats(const char* label, const NetQueueStatus& q);
 int Net_Receive(std::vector<NetMessage>& out, int max = 64); // appends; returns how many
 void Net_Close(uint32_t conn);
 std::string Net_RemoteAddress(uint32_t conn);           // "ip:port" of the other end ("" unknown; #345 IP bans)

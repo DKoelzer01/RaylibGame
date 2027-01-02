@@ -1,0 +1,3 @@
+Structure ground distance by atan2 (#5799). No message layout change: a joined client places sites from the seed itself
+(telescope discovery, the heard-ruin sound), and the old float acos decides a spacing limit differently near the limit,
+so an old and a new build must not play one world together.

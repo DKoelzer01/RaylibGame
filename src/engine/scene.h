@@ -1,6 +1,7 @@
 #ifndef SCENE_H
 #define SCENE_H
 
+#include <cstdlib>
 #include "object.h"
 #include "textobject.h"
 #include "gameobject.h"
@@ -51,7 +52,7 @@ extern bool benchMode; // true in --bench runs: no input-driven camera, scripted
 void Scene_SetShadowQuality(int quality);
 int Scene_ShadowQuality();
 bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
-// (#4881) "Minimal", below Low (not in the menu yet): no sun shadow maps at all; the shaders gate the sun by the sky terms
+// (#4881) "Minimal", below Low (settings.shadowQuality -1, #5604): no sun shadow maps at all; the shaders gate the sun by the sky terms
 // instead (shadow.glsl sunGate). RAYLIBGAME_SHADOWS_MINIMAL=1 starts in it.
 // Known limits, accepted for this lowest level (board #6811): a low sun under an open-sided roof reads as plain shade (the
 // flags look straight up, where High's maps light the blocks); paler streaks near the top of a dug shaft's walls (a guess:
@@ -80,6 +81,11 @@ inline std::array<ShadowVecUniform, 2> ShadowBoxUniforms(float nearHalfExtent, f
 // render/foliage-shadows: the shaders bound as foliage (grass, trees, parts, water) read "shadows off"; the terrain keeps them.
 inline bool gFoliageSunShadowsOff = false;
 
+// (#6036) water.fs foamRule (RAYLIBGAME_WATER_FOAM: 2, the default, foam strands and fall landings; 0 the foam from speed alone)
+inline int gWaterFoam = [] { const char* e = getenv("RAYLIBGAME_WATER_FOAM"); return e ? atoi(e) : 2; }();
+// (#6036) water.fs lookRule (RAYLIBGAME_WATER_LOOK: 1, the default, look C; 0 today's water)
+inline int gWaterLook = [] { const char* e = getenv("RAYLIBGAME_WATER_LOOK"); return e ? (atoi(e) != 0 ? 1 : 0) : 1; }();
+
 class Scene {
     public:
         std::string name; // Name of the scene
@@ -104,6 +110,7 @@ class Scene {
         HotShader farSphere{ "resources/farsphere.vs", "resources/farsphere.fs" };
         HotShader parts{ "resources/parts.vs", "resources/parts.fs" };
         HotShader atmosphereShader{ "resources/skybox.vs", "resources/atmosphere.fs" };
+        HotShader skyHalfShader{ "resources/skybox.vs", "resources/skyhalf.fs" }; // (#4884) loaded only with RAYLIBGAME_SKY_HALF
         Material waterMaterial{};
         Model atmosphereDome{};       // a cube like the skybox, drawn over it with the atmosphere shader
 
@@ -123,6 +130,7 @@ class Scene {
         Material terrainMaterial{};   // lighting shader + albedo/normal/rough-ao maps + shadow map
         TextureArray terrainLayers{};     // dirt/sand/gravel/grass/snow/ice/stone layers (planet palette)
         Material depthMaterial{};     // depth shader only
+        bool shadowMapsMade = false; // (#5243) until the first draw; a never-drawn scene (the menu) holds no maps
         RenderTexture2D shadowMap{};  // depth-only FBO; shadowMap.depth is the sampled texture
         RenderTexture2D shadowNear{}; // the near cascade (sharp shadows close by)
         // #138: a wide terrain-only cascade (+-2 km, ~2 m texels) past the far one, so mountains shadow valleys at dawn and
@@ -184,6 +192,7 @@ class Scene {
         float sunEclipse = 1.0f; // the share of the star's disc a moon leaves uncovered at the camera (1 = all; #1273, RAYLIBGAME_STAR=1)
         float moonLight = 0.0f, moonPhase = 0.0f; // the moon's share as the light (0..1) and its lit fraction (#224)
         Vector4 frameFogShell{};
+        std::function<void(Shader&)> frameSkyHaze; // (#4844) sets skyphys_haze.glsl's uniforms for this frame's haze
         // (#2140) The main view's frustum (render space) while onDraw3D runs, so its paths (animals, machine details, crops,
         // avatars, flares, waterfalls, particles) skip what is out of view. True outside onDraw3D, with frustum culling off
         // (the F-key debug toggle), and for the shadow passes, which never call it.
@@ -208,16 +217,21 @@ class Scene {
         Object rootObject;
 
         Scene(std::string name, bool isActive = false);
+        // (#3560) For unit tests: the members' own initializers only, no shaders, meshes or GL. Never destroy such a
+        // Scene: ~Scene unloads GPU objects.
+        struct NoGpu {};
+        explicit Scene(NoGpu) : isActive(false), rootObject("root", "root", {}, {}, WHITE, 1.0f) {}
         virtual ~Scene();
         // Loads the planetoid textures (only the world scene needs them).
         void loadTerrainTextures();
         void drawScene(int gamestate);
+        void ensureShadowMaps(); // (#5243) allocate the three shadow maps at the first draw, not in the constructor
         void drawUI(int gamestate);
 
     private:
         void applyLightingShader();   // (re)binds material + static uniforms after a (re)load
         int locTerrainLayers = -1, locSunOccluder = -1;
-        int locViewPos = -1, locLightSpace = -1, locAmbient = -1, locShadowRes = -1, locTexScale = -1, locPalette = -1, locFogColor = -1, locFogDensity = -1, locFogShell = -1, locChunkOrigin = -1, locChunkClip = -1;
+        int locViewPos = -1, locLightSpace = -1, locAmbient = -1, locShadowRes = -1, locTexScale = -1, locTexFarFactor = -1, locPalette = -1, locFogColor = -1, locFogDensity = -1, locFogShell = -1, locChunkOrigin = -1, locChunkClip = -1;
         bool terrainTexturesLoaded = false;
 };
 

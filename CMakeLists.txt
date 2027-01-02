@@ -102,8 +102,7 @@ elseif(RAYLIBGAME_HEADLESS)
     # is compiled inside src/platform/rcore_headless.c, which adds the platform backend.
     FetchContent_Declare(raylib
         GIT_REPOSITORY https://github.com/raysan5/raylib.git
-        GIT_TAG 5.5
-        GIT_SHALLOW TRUE
+        GIT_TAG c1ab645ca298a2801097931d1079b10ff7eb9df8
         SOURCE_SUBDIR no-cmake-build)
     FetchContent_MakeAvailable(raylib)
     set(RL_SRC "${raylib_SOURCE_DIR}/src")
@@ -122,8 +121,7 @@ else()
     set(OPENGL_VERSION "4.3" CACHE STRING "" FORCE)
     FetchContent_Declare(raylib
         GIT_REPOSITORY https://github.com/raysan5/raylib.git
-        GIT_TAG 5.5
-        GIT_SHALLOW TRUE)
+        GIT_TAG c1ab645ca298a2801097931d1079b10ff7eb9df8)
     FetchContent_MakeAvailable(raylib)
 endif()
 
@@ -149,8 +147,7 @@ if(ENABLE_TRACY)
     set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
     FetchContent_Declare(tracy
         GIT_REPOSITORY https://github.com/wolfpld/tracy.git
-        GIT_TAG v0.11.1
-        GIT_SHALLOW TRUE)
+        GIT_TAG 5d542dc09f3d9378d005092a4ad446bd405f819a)
     FetchContent_MakeAvailable(tracy)
 endif()
 
@@ -174,6 +171,10 @@ target_compile_options(opus PRIVATE -w) # opus's warnings are not ours to fix (a
 file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS src/engine/*.cpp)
 add_library(engine STATIC ${ENGINE_SOURCES})
 target_include_directories(engine PUBLIC src/engine)
+# (#5619) netproto.h includes the generated kNetProtocol (from the file names in src/engine/protocol/).
+include(cmake/net_protocol.cmake)
+raylibgame_net_protocol("${CMAKE_SOURCE_DIR}/src/engine/protocol" "${CMAKE_BINARY_DIR}/generated/net/net_protocol_gen.h")
+target_include_directories(engine PUBLIC "${CMAKE_BINARY_DIR}/generated/net")
 target_link_libraries(engine PUBLIC raylib imgui opus)
 target_compile_definitions(engine PUBLIC PLATFORM_DESKTOP)
 set(LOG_LEVELS TRACE DEBUG INFO WARN ERROR FATAL)
@@ -317,6 +318,8 @@ if(RAYLIBGAME_LLM_TOOLS)
         endif()
         set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
     endforeach()
+    target_include_directories(llmrun PRIVATE src/space)
+    target_sources(llmrun PRIVATE src/space/trader_deal.cpp src/space/trader_lines.cpp src/space/trader_price.cpp src/space/trader_reader.cpp src/space/trader_rel.cpp src/space/trader_talk.cpp)
 endif()
 
 # ---------------------------------------------------------------------------------------------
@@ -335,8 +338,7 @@ if(RAYLIBGAME_UNIT_TESTS)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
     FetchContent_Declare(googletest
         GIT_REPOSITORY https://github.com/google/googletest.git
-        GIT_TAG v1.15.2
-        GIT_SHALLOW TRUE)
+        GIT_TAG b514bdc898e2951020cbdca1304b75f5950d1f59)
     FetchContent_MakeAvailable(googletest)
 
     file(GLOB_RECURSE UNIT_SCAN CONFIGURE_DEPENDS src/engine/*.cpp src/space/*.cpp)
@@ -351,7 +353,7 @@ if(RAYLIBGAME_UNIT_TESTS)
     message(STATUS "game_tests: ${n_unit} source files carry unit tests")
 
     add_library(game_space STATIC $<TARGET_OBJECTS:game_objs>) # the game's objects as a library (no recompile)
-    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp tests/unit/crash_test_name.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
     add_dependencies(game_tests game_version) # kGameVersion (menus.cpp)
     target_compile_definitions(game_tests PRIVATE RAYLIBGAME_UNIT_TESTS=1)
     target_include_directories(game_tests PRIVATE src/engine src/space tests/unit)
@@ -377,7 +379,7 @@ if(RAYLIBGAME_UNIT_TESTS)
     # (`--gtest_filter='Fuzz*'`). Built only on request (`cmake --build <dir> --target game_tests_san`): only the files
     # that carry tests are instrumented, the game's libraries are linked as they are.
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MINGW)
-        add_executable(game_tests_san EXCLUDE_FROM_ALL ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+        add_executable(game_tests_san EXCLUDE_FROM_ALL ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp tests/unit/crash_test_name.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
         add_dependencies(game_tests_san game_version)
         target_compile_definitions(game_tests_san PRIVATE RAYLIBGAME_UNIT_TESTS=1)
         target_include_directories(game_tests_san PRIVATE src/engine src/space tests/unit)

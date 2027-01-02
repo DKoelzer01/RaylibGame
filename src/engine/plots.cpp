@@ -1,3 +1,4 @@
+#include "plotsection.h"
 #include "plots.h"
 #include "micromesh.h" // (#3405) MicroSectionInput, the input of a section's micro mesh
 #include "glcaps.h"
@@ -24,6 +25,7 @@
 #include <chrono>
 #include <map>
 #include <mutex>
+#include <random>
 #include <string>
 #include <set>
 #include <cmath>
@@ -31,6 +33,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 bool (*gPartArtModel)(PartType t) = nullptr; // (#2452) plots.h
@@ -101,6 +104,15 @@ constexpr const char* kPartSaveNames[] = {
     "LaunchPad", // (#4326) appended
     "StationHabitat", "StationStorage", "StationPower", "DockingPort", // (#1275) appended
     "TreeFarm", // (#4325) appended
+    "Bearing", // (#3839) appended
+    "GantryShaft", "GantryCarriage", // (#3839) appended
+    "SawHead", // (#6060) appended
+    "SteamTurbine", "Alternator", // (#5966) appended
+    "RockTug", // (#1279) appended
+    "AnchorStone", // (#6727) appended
+    "StorageController", "StorageDrive", "StorageInterface", "StorageTerminal", // (#3815) appended
+    "GlyphCrusher", // (#3794) appended
+    "GlyphMover", // (#3794) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -195,6 +207,9 @@ const char* PartName(PartType t) {
         case PartType::PrecisionAssembler: return "precision assembler";
         case PartType::LvLab: return "LV lab"; case PartType::MvLab: return "MV lab"; case PartType::HvLab: return "HV lab"; // (#1193)
         case PartType::ResearchTable: return "research table"; case PartType::ManaSiphon: return "mana siphon"; case PartType::ManaDynamo: return "mana dynamo"; // (#1252)
+        case PartType::AnchorStone: return "anchor stone"; // (#6727)
+        case PartType::GlyphCrusher: return "glyph crusher"; // (#3794)
+        case PartType::GlyphMover: return "glyph mover"; // (#3794)
         case PartType::Distillery: return "distillery"; case PartType::EssenceTank: return "essence tank"; case PartType::Cauldron: return "cauldron"; // (#1254)
         case PartType::Ladder: return "ladder"; // (#1105)
         case PartType::Lever: return "lever"; // (#1641 slice 2c)
@@ -204,6 +219,9 @@ const char* PartName(PartType t) {
         case PartType::TransmutationChamberMv: return "MV transmutation chamber";
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275)
         case PartType::Piston: return "piston"; // (#3839)
+        case PartType::Bearing: return "bearing"; // (#3839)
+        case PartType::GantryShaft: return "gantry shaft"; case PartType::GantryCarriage: return "gantry carriage"; // (#3839)
+        case PartType::SawHead: return "saw head"; // (#6060)
         case PartType::RuinCache: return "sealed cache"; // (#2072)
         case PartType::SteamLab: return "steam lab"; // (#1271 L6)
         case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
@@ -226,6 +244,9 @@ const char* PartName(PartType t) {
         case PartType::StationHabitat: return "station habitat"; case PartType::StationStorage: return "station storage"; // (#1275)
         case PartType::StationPower: return "station power"; case PartType::DockingPort: return "docking port"; // (#1275)
         case PartType::TreeFarm: return "tree farm"; // (#4325)
+        case PartType::RockTug: return "rock tug"; // (#1279)
+        case PartType::StorageController: return "storage controller"; case PartType::StorageDrive: return "storage drive"; // (#3815)
+        case PartType::StorageInterface: return "storage interface"; case PartType::StorageTerminal: return "storage terminal";
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -251,6 +272,7 @@ const char* PartName(PartType t) {
         case PartType::SteamEngine: return "steam engine"; // (#1271 L3)
         case PartType::Dynamo: return "dynamo";
         case PartType::Motor: return "electric motor";
+        case PartType::SteamTurbine: return "steam turbine"; case PartType::Alternator: return "alternator"; // (#5966)
         case PartType::Slab2: return "Slab 2x2";
         case PartType::Slope2: return "Slope 2x2";
         case PartType::Corner2: return "Corner 2x2";
@@ -287,6 +309,7 @@ const char* PartMachineName(PartType t) {
         case PartType::Chest: return "chest";
         case PartType::Generator: return "generator";
         case PartType::Furnace: return "furnace";
+        case PartType::RockTug: return "rock_tug"; // (#1279)
         case PartType::Macerator: return "macerator";
         case PartType::Battery: return "battery";
         case PartType::Campfire: return "campfire";
@@ -329,10 +352,14 @@ const char* PartMachineName(PartType t) {
         case PartType::SteamEngine: return "steam_engine"; // (#1271 L3)
         case PartType::Dynamo: return "dynamo";
         case PartType::Motor: return "electric_motor";
+        case PartType::SteamTurbine: return "steam_turbine"; case PartType::Alternator: return "alternator"; // (#5966)
         case PartType::ManaMixer: return "mana_mixer"; case PartType::InfusionCoil: return "infusion_coil"; // (#2393)
         case PartType::TransmutationCircle: return "transmutation_circle"; // (#2391)
         case PartType::TransmutationChamberLv: return "transmutation_chamber_lv"; // (#2392)
         case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
+        case PartType::GlyphCrusher: return "glyph_crusher"; // (#3794)
+        case PartType::GlyphMover: return "glyph_mover"; // (#3794)
+        case PartType::StorageController: return "storage_controller";
         default: return nullptr;
     }
 }
@@ -355,12 +382,18 @@ const char* PartCostItem(PartType t) {
         case PartType::Guidance: return "guidance_computer";
         case PartType::LandingLeg: return "landing_leg";
         case PartType::HandPump: return "hand_pump"; // not a machine: no factory entry (#280)
+        case PartType::AnchorStone: return "anchor_stone"; // (#6727) not a machine: placed from the hand
         case PartType::Torch: return "torch"; // placed from the hand (#218)
         case PartType::Snare: return "snare"; // placed from the hand (#176)
         case PartType::Bed: return "bed"; // (#800)
         case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::Piston: return "piston"; // (#3839)
+        case PartType::Bearing: return "bearing"; // (#3839)
+        case PartType::GantryShaft: return "gantry_shaft"; case PartType::GantryCarriage: return "gantry_carriage"; // (#3839)
+        case PartType::SawHead: return "saw_head"; // (#6060)
+        case PartType::StorageController: return "storage_controller"; case PartType::StorageDrive: return "storage_drive"; // (#3815)
+        case PartType::StorageInterface: return "storage_interface"; case PartType::StorageTerminal: return "storage_terminal"; // (#3815)
         case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
         case PartType::StationHabitat: return "station_habitat"; case PartType::StationStorage: return "station_storage"; // (#1275)
         case PartType::StationPower: return "station_power"; case PartType::DockingPort: return "docking_port"; // (#1275)
@@ -460,7 +493,25 @@ int BuildMaterialForItem(const char* item) {
     for (int i = 0; i < BuildMaterialCount(); ++i) if (strcmp(kBuildMaterials[i].item, item) == 0) return i;
     return -1;
 }
+const char* MetalPartItem(PartType t, int material) { // (#5636, #5966)
+    if (material != 1 && material != 2) return nullptr;
+    const bool steel = material == 2;
+    switch (t) {
+    case PartType::Shaft: return steel ? "steel_shaft" : "iron_shaft";
+    case PartType::Cogwheel: return steel ? "steel_cogwheel" : "iron_cogwheel";
+    case PartType::LargeCogwheel: return steel ? "steel_large_cogwheel" : "iron_large_cogwheel";
+    case PartType::Gearbox: return steel ? "steel_gearbox" : "iron_gearbox";
+    default: return nullptr;
+    }
+}
+bool MetalPart_ItemType(const std::string& item, PartType& t, int& material) {
+    for (const PartType k : { PartType::Shaft, PartType::Cogwheel, PartType::LargeCogwheel, PartType::Gearbox })
+        for (const int m : { 1, 2 })
+            if (item == MetalPartItem(k, m)) { t = k; material = m; return true; }
+    return false;
+}
 const char* PartItem(const Part& p) {
+    if (IsMetalPart(p)) return MetalPartItem(p.type, p.material); // (#5636)
     if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) // (#3244 E3): built from a material like shapes
         return GetBuildMaterial(p.material).item;
     if (p.type == PartType::Decor || p.type == PartType::DecorTall) { // (#3244 E3): the catalog entry's item; stone brick when out of range
@@ -518,15 +569,25 @@ static Color PartColor(PartType t) {
         case PartType::PrecisionAssembler: return { 100, 140, 180, 255 };
         case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: return { 210, 210, 200, 255 }; // (#1193) a white research lab
         case PartType::ResearchTable: return { 150, 110, 70, 255 }; case PartType::ManaSiphon: return { 120, 100, 190, 255 }; case PartType::ManaDynamo: return { 90, 90, 140, 255 }; // (#1252) wood, violet, dark steel
+        case PartType::AnchorStone: return { 130, 130, 135, 255 }; // (#6727) stone grey
+        case PartType::GlyphCrusher: return { 110, 90, 170, 255 }; // (#3794) violet
+        case PartType::GlyphMover: return { 150, 120, 200, 255 }; // (#3794) violet
         case PartType::Distillery: return { 160, 120, 80, 255 }; case PartType::EssenceTank: return { 170, 190, 200, 255 }; case PartType::Cauldron: return { 60, 60, 66, 255 }; // (#1254) copper, glass, iron
         case PartType::Ladder: return { 160, 115, 70, 255 }; // (#1105) planks
         case PartType::Lever: return { 74, 70, 66, 255 }; // (#1641 slice 2c) dark iron
         case PartType::Shrine: return { 176, 170, 200, 255 }; // (#2402) pale stone with a violet cast
         case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
+        case PartType::Bearing: return { 112, 116, 128, 255 }; // (#3839) GUESS dark iron
+        case PartType::GantryShaft: return { 150, 112, 70, 255 }; case PartType::GantryCarriage: return { 132, 120, 104, 255 }; // (#3839) GUESS
+        case PartType::SawHead: return { 188, 192, 200, 255 }; // (#6060) GUESS bright steel
+        case PartType::SteamTurbine: return { 98, 108, 134, 255 }; case PartType::Alternator: return { 176, 112, 72, 255 }; // (#5966) GUESS steel blue; copper
         case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
         case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
         case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
+        case PartType::RockTug: return { 160, 170, 185, 255 }; // (#1279) the item colour
+        case PartType::StorageController: return { 90, 110, 150, 255 }; case PartType::StorageDrive: return { 130, 140, 160, 255 }; // (#3815) GUESS
+        case PartType::StorageInterface: return { 110, 130, 110, 255 }; case PartType::StorageTerminal: return { 150, 130, 90, 255 }; // (#3815) GUESS
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -624,14 +685,17 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
-        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
+        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::GantryCarriage: case PartType::SawHead: case PartType::LaunchPad: case PartType::RockTug: return PatMetal; // (#1275, #3839, #4326, #1279)
+        case PartType::SteamTurbine: case PartType::Alternator: return PatMetal; // (#5966)
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: return PatMetal; // (#3815)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
         case PartType::PressurePlate: return PatStone;
         case PartType::GasVent: return PatMetal;
-        case PartType::Gearbox: case PartType::StressGauge: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: return PatPlanks; // (#1269) wooden frames
+        case PartType::Gearbox: if (IsMetalPart(p)) return PatMetal; return PatPlanks; // (#5636)
+        case PartType::StressGauge: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: return PatPlanks; // (#1269) wooden frames
         case PartType::Millstone: return PatStone;
         default: return IsRocketPart(p.type) ? PatHull : PatMachine;
     }
@@ -646,6 +710,7 @@ static Color PlotCellColor(const Part& pp) {
         const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));
         color = { (unsigned char)((color.r + tc.r) / 2), (unsigned char)((color.g + tc.g) / 2), (unsigned char)((color.b + tc.b) / 2), color.a };
     }
+    if (IsMetalPart(pp)) color = IsSteelPart(pp) ? kSteelPartColor : kIronPartColor; // (#5636, #5966)
     if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
     if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
     color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
@@ -661,16 +726,26 @@ static Color PlotCellColor(const Part& pp) {
 // (#3564 B) The plot's far LOD input: its frame and every opaque cell with that cell's solid colour, in the plot's own
 // cell order (deterministic). The filters are the ones buildSection applies: parts drawn turning (#1269), parts whose art
 // model draws them (#2452) and glass cells (#2581) are left out.
+// The cell's colour in the far copy; false: it has no far geometry.
+static bool PlotFarCell(const Plot& p, const Plot::CellRef& ref, Color& color) {
+    const Part& pp = p.parts[ref.part];
+    if (IsSpinningPart(pp.type)) return false; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
+    if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) return false; // (#2452) its .glb draws it (artsubmit.cpp)
+    if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) return false; // (#2581) glass belongs to the translucent queue, not the far tiles
+    color = PlotCellColor(pp);
+    return true;
+}
+
+static FarFrame PlotFarFrame(const Plot& p) {
+    return { p.origin.toFloat(), p.east, p.up, p.north, p.origin }; // originD: the same corner in the body-local doubles the quads are placed by
+}
+
 static void PlotFarSnapshot(const Plot& p, std::vector<FarCell>& out, FarFrame& frame) {
     out.clear();
-    frame = { p.origin.toFloat(), p.east, p.up, p.north, p.origin }; // originD: the same corner in the body-local doubles the quads are placed by
-    for (const auto& kv : p.cells) {
-        const Part& pp = p.parts[kv.second.part];
-        if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
-        if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artsubmit.cpp)
-        if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) continue; // (#2581) glass belongs to the translucent queue, not the far tiles
-        out.push_back({ kv.first, PlotCellColor(pp) });
-    }
+    frame = PlotFarFrame(p);
+    Color color;
+    for (const auto& kv : p.cells)
+        if (PlotFarCell(p, kv.second, color)) out.push_back({ kv.first, color });
 }
 
 // Cells of a part in part space, each with its shape.
@@ -683,9 +758,12 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::RuinCache: // (#2072) a 0.5 m strongbox (every kind, for now)
         case PartType::Bellows: case PartType::Anvil: // (#1271 L2) one cell each
         case PartType::Piston: // (#3839) one cell (1x1x1)
+        case PartType::Bearing: // (#3839) one cell
+        case PartType::GantryCarriage: // (#3839) one cell
+        case PartType::SawHead: // (#6060) one full cell: the load walks into it
         case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat: // (#3775) one cell each
             out.push_back({ { 0, 0, 0 }, full }); break;
-        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::HandCrank: case PartType::Windmill: { // (#1269) the whole cell, but not "full":
+        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::HandCrank: case PartType::Windmill: case PartType::GantryShaft: { // (#1269) the whole cell, but not "full":
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 1.0f; // they are drawn turning, so a neighbour keeps its face
             out.push_back({ { 0, 0, 0 }, s });
             break;
@@ -697,6 +775,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         }
         case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch: // (#1429) one cell each
         case PartType::DockingPort: // (#1275)
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: // (#3815) one full cell each
             out.push_back({ { 0, 0, 0 }, full });
             break;
         case PartType::Block: case PartType::Chest: case PartType::Generator: case PartType::Furnace: case PartType::Macerator: case PartType::Battery:
@@ -713,6 +792,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::ManaMixer: case PartType::InfusionCoil: // (#2393)
         case PartType::TransmutationCircle: // (#2391)
         case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: // (#2392)
+        case PartType::RockTug: // (#1279)
         case PartType::Millstone: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: // (#1269, #1614, #1734)
         case PartType::Bloomery: // (#1271 L2)
         case PartType::SteamAssembler: // (#1271 L6b-2)
@@ -721,6 +801,8 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::BoreholeRig: case PartType::LvBoreholeRig: // (#2071)
         case PartType::TreeFarm: // (#4325)
         case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: // (#1271 L3)
+        case PartType::SteamTurbine: case PartType::Alternator: // (#5966)
+        case PartType::GlyphCrusher: case PartType::GlyphMover: // (#3794)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
         case PartType::Campfire: { // #552: a 1 m square ash bed 12 cm deep (it was a 1 m brick cube); machinemodels draws the stones and logs
@@ -997,13 +1079,19 @@ void Plot::SplitBeam(const Part& beam, std::vector<Part>& out) {
     for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material, beam.tint });
 }
 
-bool Plot::canPlace(const Part& p) const {
+bool Plot::canPlace(const Part& p, bool existing) const {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
+    // (#6786) A cell a conduit run occupies (belt or tube, from the run's own slots) blocks the part too.
+    // Re-placing a part already there (existing) skips only this: new placement still refuses.
+    ConduitOccupancy occ;
+    if (!existing && !belts.empty())
+        for (const ConduitRun& r : belts) occ.add(r);
     // (#3405) A microblock bit of the cell inside the part's shape blocks it too: the user's bits are not overwritten by a
     // part, they refuse it. Removing a part never takes the bits with it.
     for (const auto& c : fp) {
         if (cells.count(c.first)) return false;
+        if (!existing && !belts.empty() && occ.cellUsed({ c.first.x, c.first.y, c.first.z })) return false;
         if (!micro.empty() && microBlocks(c.first, c.second)) return false;
     }
     return true;
@@ -1020,8 +1108,8 @@ Int3 Plot_RegionOf(Int3 s) {
 }
 Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
 
-int Plot::place(const Part& p) {
-    if (!canPlace(p)) return -1;
+int Plot::place(const Part& p, bool existing) {
+    if (!canPlace(p, existing)) return -1;
     const int idx = (int)parts.size();
     parts.push_back({ PartType::Count, { 0, 0, 0 }, 0, 0 });
     restore(idx, p);
@@ -1029,7 +1117,7 @@ int Plot::place(const Part& p) {
 }
 
 bool Plot::restore(int idx, const Part& p) {
-    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p)) return false;
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p, true)) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
     ++version; // (#3652) before the touches: ring entries carry the new version
@@ -1040,14 +1128,14 @@ bool Plot::restore(int idx, const Part& p) {
 }
 
 bool Plot::putAt(int idx, const Part& p) {
-    if (idx < 0 || !canPlace(p)) return false;
+    if (idx < 0 || !canPlace(p, true)) return false;
     if (idx >= (int)parts.size()) parts.resize((size_t)idx + 1, Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
     return restore(idx, p);
 }
 
-int Plot::placeFree(const Part& p, const FreeXform& x) {
+int Plot::placeFree(const Part& p, const FreeXform& x, bool existing) {
     if (!IsFreePlaceable(p.type)) return -1;
-    const int idx = place(p);
+    const int idx = place(p, existing);
     if (idx < 0) return -1;
     freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
     return idx;
@@ -1073,18 +1161,28 @@ int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
     np.origin = cell;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(np, fp);
+    std::vector<std::pair<Int3, CellShape>> oldFp;
+    Footprint(old, oldFp);
+    ConduitOccupancy occ;
+    if (!belts.empty()) for (const ConduitRun& r : belts) occ.add(r);
     for (const auto& c : fp) { // the part's own cells do not block its move
         auto it = cells.find(c.first);
         if (it != cells.end() && it->second.part != idx) return -1;
         if (!micro.empty() && microBlocks(c.first, c.second)) return -1;
+        // (#6786) a run cell the part does not already occupy refuses, before remove() can lose it
+        if (!belts.empty() && occ.cellUsed({ c.first.x, c.first.y, c.first.z })) {
+            bool own = false;
+            for (const auto& o : oldFp) if (o.first == c.first) { own = true; break; }
+            if (!own) return -1;
+        }
     }
     const FreeXform keep = freeX[idx];
     const auto dit = damage.find(idx); // remove() erases the part's damage: carry it over
     const bool hadDamage = dit != damage.end();
     const float dmg = hadDamage ? dit->second : 0.0f;
     remove(idx);
-    int ni = placeFree(np, x);
-    if (ni < 0) { ni = placeFree(old, keep); if (ni >= 0 && hadDamage) damage[ni] = dmg; return -1; } // not reached once the footprint check passed; never lose the part
+    int ni = placeFree(np, x, true); // the precheck above is the conduit gate; cells the part already shared with a run are allowed
+    if (ni < 0) { ni = placeFree(old, keep, true); if (ni >= 0 && hadDamage) damage[ni] = dmg; return -1; } // not reached once the footprint check passed; never lose the part
     if (hadDamage) damage[ni] = dmg;
     return ni;
 }
@@ -1115,6 +1213,11 @@ bool Plot::freeXform(int partIndex, FreeXform& out) const {
     return true;
 }
 
+void Plot::SetPlacer(int idx, const std::string& uuid) {
+    if (uuid.empty()) placers.erase(idx);
+    else placers[idx] = uuid;
+}
+
 bool Plot::remove(int idx) {
     if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -1128,6 +1231,7 @@ bool Plot::remove(int idx) {
         shrinkBox(c.first); // (#3564) O(log n) box maintenance, replacing the rebuildBox() walk
     }
     parts[idx].type = PartType::Count;
+    placers.erase(idx);
     damage.erase(idx);
     freeX.erase(idx);
     --livePartCount;
@@ -1202,19 +1306,46 @@ int Plot::partAt(Int3 c) const {
 // (#4881) Minimal gives a face no direct sun when the terrain buries its cell (about 6.4 m under the original surface) or a
 // block stands straight up within 8 m of `from`, the cell it looks into. Walls and corner occlusion don't count. Packed into
 // the sun's texcoord as +2 (parts.vs takes it out).
-static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
+template <class Blocks> static float SunShutPack(Blocks&& blocks, Int3 from, float terrainSky) { // blocks(cell): a part that shades stands there
     if (!gSunShutFlags) return 0.0f;
     bool shut = terrainSky < 0.45f;
-    for (int dy = 0; dy < 16 && !shut; ++dy) {
-        auto it = plot.cells.find(Int3{ from.x, from.y + dy, from.z });
-        if (it == plot.cells.end()) continue;
-        shut = PartBlocksSky(plot.parts[it->second.part]);
-    }
+    for (int dy = 0; dy < 16 && !shut; ++dy) shut = blocks(Int3{ from.x, from.y + dy, from.z });
     return shut ? 2.0f : 0.0f;
+}
+
+// Whether the cell holds a part that shades: one read of the plot's cell map.
+static bool CellBlocksSky(const Plot& plot, Int3 c) {
+    auto it = plot.cells.find(c);
+    return it != plot.cells.end() && PartBlocksSky(plot.parts[it->second.part]);
+}
+
+static long gSkyCellReads = 0;
+long Plot_SkyCellReads() { return gSkyCellReads; }
+
+namespace {
+// (#5492) A section's light probes ask about the same cells thousands of times over, and in a large plot most reads of its
+// cell map miss the CPU cache. This keeps each answer for the length of one build, for the cells within reach of the
+// section's probes; a cell outside that box is read from the map every time.
+struct SectionSkyCells {
+    static constexpr int kReach = 20, kSide = kSectionCells + 2 * kReach; // cells: the longest probe ray is 16
+    const Plot& plot;
+    Int3 lo; // the box's lowest cell
+    std::vector<uint8_t> known = std::vector<uint8_t>((size_t)kSide * kSide * kSide, 0); // 0 not read, 1 open, 2 shaded
+    bool blocks(Int3 c) {
+        const unsigned x = (unsigned)(c.x - lo.x), y = (unsigned)(c.y - lo.y), z = (unsigned)(c.z - lo.z);
+        if (x >= kSide || y >= kSide || z >= kSide) return read(c);
+        uint8_t& k = known[((size_t)z * kSide + y) * kSide + x];
+        if (!k) k = read(c) ? 2 : 1;
+        return k == 2;
+    }
+    bool read(Int3 c) { ++gSkyCellReads; return CellBlocksSky(plot, c); }
+};
 }
 
 void Plot::touchSection(Int3 key) {
     Section& s = sections[key];
+    ++s.gen;
+    farStale.insert(key); // (#5492)
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
     if (s.version != version) { // (#3652) one ring entry per section per version bump
         s.version = version;
@@ -1294,7 +1425,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
         }
         out.sky[c] = std::min(s, microCellSky(c)); // (#3405 M12) the terrain's sky, dimmed by what the plot's own parts leave open
-        if (SunShutPack(*this, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
+        if (SunShutPack([&](Int3 q) { return CellBlocksSky(*this, q); }, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
     }
     return true;
 }
@@ -1360,56 +1491,6 @@ static bool CellShapeAt(const Plot& plot, Int3 c, CellShape& shape) {
     return true;
 }
 
-namespace {
-    // Clip a convex polygon by the half-space dot(n, p) <= d.
-    void Clip(std::vector<Vector3>& poly, Vector3 n, float d) {
-        if (poly.empty()) return;
-        std::vector<Vector3> out;
-        for (size_t i = 0; i < poly.size(); ++i) {
-            const Vector3 a = poly[i], b = poly[(i + 1) % poly.size()];
-            const float da = Vector3DotProduct(n, a) - d, db = Vector3DotProduct(n, b) - d;
-            if (da <= 0.0f) out.push_back(a);
-            if ((da < 0.0f && db > 0.0f) || (da > 0.0f && db < 0.0f)) out.push_back(Vector3Lerp(a, b, da / (da - db)));
-        }
-        poly.swap(out);
-    }
-    const Vector3 kFaceN[6] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
-    const Int3 kFaceD[6] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
-    std::vector<Vector3> CubeFace(int f) {
-        // Corners of face f of the unit cube, counter-clockwise seen from outside.
-        switch (f) {
-            case 0: return { { 0, 0, 0 }, { 0, 0, 1 }, { 0, 1, 1 }, { 0, 1, 0 } };
-            case 1: return { { 1, 0, 0 }, { 1, 1, 0 }, { 1, 1, 1 }, { 1, 0, 1 } };
-            case 2: return { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 0, 1 }, { 0, 0, 1 } };
-            case 3: return { { 0, 1, 0 }, { 0, 1, 1 }, { 1, 1, 1 }, { 1, 1, 0 } };
-            case 4: return { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 }, { 1, 0, 0 } };
-            default: return { { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 1 }, { 0, 1, 1 } };
-        }
-    }
-    float PolyArea(const std::vector<Vector3>& p) {
-        Vector3 s = { 0, 0, 0 };
-        for (size_t i = 0; i < p.size(); ++i) s = Vector3Add(s, Vector3CrossProduct(p[i], p[(i + 1) % p.size()]));
-        return 0.5f * Vector3Length(s);
-    }
-    void EmitPoly(const std::vector<Vector3>& poly, Vector3 n, Vector3 base, Color col,
-                  std::vector<float>& pos, std::vector<float>& nrm, std::vector<unsigned char>& colr) {
-        if (poly.size() < 3) return;
-        // Order the fan so its winding faces n in render space. The plot frame (east, up, north =
-        // up x east) is left-handed, which mirrors winding, so the fan winds clockwise about n here.
-        Vector3 cr = Vector3CrossProduct(Vector3Subtract(poly[1], poly[0]), Vector3Subtract(poly[2], poly[0]));
-        const bool flip = Vector3DotProduct(cr, n) > 0.0f;
-        for (size_t i = 1; i + 1 < poly.size(); ++i) {
-            const Vector3 tri[3] = { poly[0], flip ? poly[i + 1] : poly[i], flip ? poly[i] : poly[i + 1] };
-            for (const Vector3& v : tri) {
-                const Vector3 p = Vector3Scale(Vector3Add(base, v), kCellSize);
-                pos.insert(pos.end(), { p.x, p.y, p.z });
-                nrm.insert(nrm.end(), { n.x, n.y, n.z });
-                colr.insert(colr.end(), { col.r, col.g, col.b, col.a });
-            }
-        }
-    }
-}
-
 void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& out) {
     out.clear();
     // The cube's faces clipped by the shape's planes, then the caps on those planes (as Plot::buildSection meshes them).
@@ -1447,6 +1528,195 @@ void Plot::remeshAll() {
     microAllDirty = true; // (#3405) the micro meshes cull against part shapes too, so they are rebuilt as well
 }
 
+void Plot::remeshWhere(const std::function<bool(const Part&)>& changed) {
+    std::unordered_set<Int3> keys;
+    for (const auto& c : cells) if (changed(parts[c.second.part])) keys.insert(SectionOf(c.first));
+    for (const Int3& key : keys) touchSection(key);
+}
+
+// (#3405) The section mesh jobs' shared state: the worker pushes finished meshes, the main thread uploads them.
+struct Plot::SectionJobState {
+    std::mutex m;
+    std::vector<SectionDone> done;
+    std::unordered_set<Int3> inflight;
+};
+
+static bool SectionJobsEnabled() { // (#3405) worker section jobs: on by default; RAYLIBGAME_SECTION_JOBS='0' is the A/B switch back to the synchronous path
+    const char* v = std::getenv("RAYLIBGAME_SECTION_JOBS");
+    return !(v && v[0] == '0');
+}
+
+void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs) {
+    PROFILE_SCOPE("plot remesh");
+    const PlanetField* field = dynamic_cast<const PlanetField*>(body.field.get());
+    const auto t0 = std::chrono::steady_clock::now();
+    auto elapsedMs = [&]() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    // 1. Drain finished worker jobs into sectionReady first, for every plot, before any early return.
+    for (auto& p : plots) {
+        if (!p->sectionJobs) p->sectionJobs = std::make_shared<Plot::SectionJobState>();
+        std::vector<Plot::SectionDone> done;
+        {
+            std::lock_guard<std::mutex> l(p->sectionJobs->m);
+            done.swap(p->sectionJobs->done);
+            for (const auto& d : done) p->sectionJobs->inflight.erase(d.key);
+        }
+        for (const auto& d : done) {
+            auto it = p->sections.find(d.key);
+            if (it == p->sections.end() || d.gen <= it->second.drawnGen) continue;
+            auto existing = std::find_if(p->sectionReady.begin(), p->sectionReady.end(), [&](const Plot::SectionDone& r) { return r.key == d.key; });
+            if (existing == p->sectionReady.end()) p->sectionReady.push_back(d);
+            else if (d.gen > existing->gen) *existing = d; // one entry per key: newer gen replaces older
+        }
+    }
+    // 2. Upload phase: nearest-first, at least one, budget checked only after at least one upload.
+    {
+        struct ReadyJob { float d2; Plot* plot; Int3 key; };
+        std::vector<ReadyJob> ready;
+        for (auto& p : plots) {
+            if (p->sectionReady.empty()) continue;
+            const Matrix model = p->cellModel(body, renderOrigin);
+            for (const auto& e : p->sectionReady)
+                ready.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(e.key), model), eye), p.get(), e.key });
+        }
+        std::sort(ready.begin(), ready.end(), [](const ReadyJob& a, const ReadyJob& b) { return a.d2 < b.d2; });
+        bool uploadedAny = false;
+        for (const ReadyJob& r : ready) {
+            auto& vec = r.plot->sectionReady;
+            auto it = std::find_if(vec.begin(), vec.end(), [&](const Plot::SectionDone& e) { return e.key == r.key; });
+            if (it == vec.end()) continue; // already handled
+            Plot::SectionDone entry = *it;
+            auto sit = r.plot->sections.find(entry.key);
+            if (sit == r.plot->sections.end() || entry.gen <= sit->second.drawnGen) { // stale at upload time
+                vec.erase(it);
+            } else {
+                r.plot->uploadSectionMesh(entry.key, sit->second, *entry.out, entry.gen);
+                vec.erase(it);
+                uploadedAny = true;
+            }
+            if (uploadedAny && elapsedMs() >= budgetMs) break;
+        }
+    }
+    struct Job { float d2; Plot* plot; Int3 key; };
+    auto collectNearest = [&]() { // dirtyKeys, nearest-first (the #134 occlusion skip included)
+        std::vector<Job> jobs;
+        for (auto& p : plots) {
+            if (p->dirtyKeys.empty() || gOcclusionSkipPlots.count(static_cast<uint32_t>(p->id))) continue; // (#134) a skipped plot is not drawn
+            const Matrix model = p->cellModel(body, renderOrigin);
+            for (const Int3& k : p->dirtyKeys)
+                jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
+        }
+        std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
+        return jobs;
+    };
+    auto pruneDirty = [](Plot* p) {
+        std::vector<Int3>& d = p->dirtyKeys;
+        d.erase(std::remove_if(d.begin(), d.end(), [p](const Int3& k) { return !p->sections[k].dirty; }), d.end());
+    };
+    // 3. No-budget: every dirty section, inline (snapshots when jobs are on, else buildSection).
+    if (budgetMs >= kPlotMeshNoBudget) {
+        std::vector<Job> jobs = collectNearest();
+        if (jobs.empty()) return;
+        std::unordered_set<Plot*> touched;
+        for (const Job& j : jobs) {
+            Plot::Section& s = j.plot->sections[j.key];
+            ++s.gen; // stale in-flight jobs for this section
+            if (SectionJobsEnabled()) {
+                SectionInput in;
+                if (j.plot->sectionSnapshot(j.key, field, in)) {
+                    SectionMeshOut out;
+                    const auto buildT0 = std::chrono::steady_clock::now();
+                    Section_Mesh(in, out);
+                    Plot_Stats().buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildT0).count();
+                    ++Plot_Stats().sectionBuilds;
+                    j.plot->uploadSectionMesh(j.key, s, out, s.gen);
+                    s.built = true;
+                } else { // empty: unload/reset, drawn current
+                    if (s.mesh.vaoId) UnloadMesh(s.mesh);
+                    if (s.glass.vaoId) UnloadMesh(s.glass);
+                    s.mesh = Mesh{}; s.glass = Mesh{};
+                    s.drawnGen = s.gen; s.dirty = false; s.pending = false;
+                    s.built = true;
+                    j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
+                }
+            } else {
+                j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+                s.drawnGen = s.gen; s.pending = false;
+            }
+            touched.insert(j.plot);
+        }
+        for (Plot* p : touched) pruneDirty(p);
+        return;
+    }
+    // 4. Switch off: build nearest-first until budget, one at least. The first-build cap applies here too, as in the worker path below.
+    if (!SectionJobsEnabled()) {
+        std::vector<Job> jobs = collectNearest();
+        if (jobs.empty()) return;
+        std::unordered_set<Plot*> built;
+        int firstBuilds = 0;
+        for (const Job& j : jobs) {
+            Plot::Section& s = j.plot->sections[j.key];
+            const bool first = !s.built;
+            if (first && firstBuilds >= kPlotFirstBuildsPerFrame) continue; // leave dirty for a later call
+            j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+            s.drawnGen = s.gen; s.pending = false;
+            if (first) ++firstBuilds;
+            built.insert(j.plot);
+            if (elapsedMs() >= budgetMs) break;
+        }
+        for (Plot* p : built) pruneDirty(p);
+        return;
+    }
+    // 5. Worker path: snapshot dirty sections (not already in flight), submit, at least one.
+    std::vector<Job> jobs = collectNearest();
+    if (jobs.empty()) return;
+    bool submittedAny = false;
+    int firstBuilds = 0;
+    for (const Job& j : jobs) {
+        const bool first = !j.plot->sections[j.key].built;
+        if (first && firstBuilds >= kPlotFirstBuildsPerFrame) continue; // before any snapshot/submit: leave dirty
+        if (!j.plot->sectionJobs) j.plot->sectionJobs = std::make_shared<Plot::SectionJobState>();
+        {
+            std::lock_guard<std::mutex> l(j.plot->sectionJobs->m);
+            if (j.plot->sectionJobs->inflight.count(j.key)) continue;
+        }
+        SectionInput in;
+        if (!j.plot->sectionSnapshot(j.key, field, in)) { // empty: unload/reset, bump gen first
+            Plot::Section& s = j.plot->sections[j.key];
+            if (s.mesh.vaoId) UnloadMesh(s.mesh);
+            if (s.glass.vaoId) UnloadMesh(s.glass);
+            s.mesh = Mesh{}; s.glass = Mesh{};
+            ++s.gen; s.drawnGen = s.gen; s.dirty = false; s.pending = false;
+            s.built = true;
+            if (first) ++firstBuilds;
+            j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
+        } else {
+            Plot::Section& s = j.plot->sections[j.key];
+            s.dirty = false; s.pending = true;
+            s.built = true;
+            if (first) ++firstBuilds;
+            j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
+            const uint32_t gen = s.gen;
+            auto st = j.plot->sectionJobs;
+            auto inPtr = std::make_shared<SectionInput>(std::move(in));
+            {
+                std::lock_guard<std::mutex> l(st->m);
+                st->inflight.insert(j.key);
+            }
+            WorldJobs().submit(-1.0f, [st, key = j.key, gen, inPtr] {
+                SectionMeshOut out;
+                const auto buildT0 = std::chrono::steady_clock::now();
+                Section_Mesh(*inPtr, out);
+                Plot_Stats().buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildT0).count();
+                ++Plot_Stats().sectionBuilds;
+                std::lock_guard<std::mutex> l(st->m);
+                st->done.push_back({ key, gen, std::make_shared<SectionMeshOut>(std::move(out)) });
+            }, false, JobTag::SectionMesh);
+            submittedAny = true;
+        }
+        if (submittedAny && elapsedMs() >= budgetMs) break;
+    }
+}
+
 // (#3405) One finished section: its near mesh and its far LOD mesh (the same section downsampled).
 struct MicroDone {
     Int3 key;
@@ -1462,7 +1732,7 @@ struct Plot::MicroJobState {
 
 // (#3564 B) The far tile bake jobs' shared state, mirroring MicroJobState: the worker pushes finished meshes,
 // the main thread uploads them.
-struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshData>> done; std::unordered_set<Int3> inflight; };
+struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshData>> done; std::unordered_set<Int3> inflight, pending; }; // pending: (#5492) tiles to re-bake
 
 // (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
 void Plot::updateMicro(const PlanetField* field) {
@@ -1541,6 +1811,13 @@ int Plot::sectionCount() const { return (int)sections.size(); }
 
 int Plot::dirtySectionCount() const { return (int)dirtyKeys.size(); }
 
+int Plot::microPending() const {
+    int n = (int)microDirty.size();
+    if (microJobs) { std::lock_guard<std::mutex> l(microJobs->m); n += (int)microJobs->inflight.size(); }
+    if (microAllDirty && !micro.empty()) ++n;
+    return n;
+}
+
 int Plot::sectionCellCount(Int3 key) const {
     auto it = sections.find(key);
     return it != sections.end() ? (int)it->second.cells.size() : 0;
@@ -1553,7 +1830,7 @@ const std::vector<Int3>* Plot::sectionCells(Int3 key) const {
 
 bool Plot::sectionDirtyAt(Int3 cell) const {
     auto it = sections.find(SectionOf(cell));
-    return it != sections.end() && it->second.dirty;
+    return it != sections.end() && (it->second.dirty || it->second.pending);
 }
 
 // (#3564 B) The far tile of a plot-local point: the point in plot metres becomes a body-local point through the plot's
@@ -1584,15 +1861,161 @@ void Plot::farTiles(std::unordered_set<Int3>& out) const {
     }
 }
 
+// (#5492) One section's far cells. A face on the section's border is marked hidden when the far cell past it exists, so
+// the section merges on its own with the same faces as the whole plot. Every edit that changes such a mark touches this
+// section too (markDirty).
+static void PlotFarSectionCells(const Plot& p, const std::vector<Int3>& sectionCells, std::vector<FarCell>& out) {
+    for (const Int3& c : sectionCells) {
+        const auto it = p.cells.find(c);
+        FarCell fc{ c, {} };
+        if (it == p.cells.end() || !PlotFarCell(p, it->second, fc.color)) continue;
+        for (int f = 0; f < 6; ++f) {
+            const Int3 n = { c.x + (f == 0 ? -1 : f == 1 ? 1 : 0), c.y + (f == 2 ? -1 : f == 3 ? 1 : 0), c.z + (f == 4 ? -1 : f == 5 ? 1 : 0) };
+            if (SectionOf(n) == SectionOf(c)) continue; // inside the section: the merge sees it
+            const auto ni = p.cells.find(n);
+            Color unused;
+            if (ni != p.cells.end() && PlotFarCell(p, ni->second, unused)) fc.hidden |= (uint8_t)(1 << f);
+        }
+        out.push_back(fc);
+    }
+}
+
+void PlotFarSync(FarTileCache& cache, Plot& p, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut) {
+    const FarFrame frame = PlotFarFrame(p);
+    const FarPlotState* st = cache.plotState(p.id);
+    // Everything once: a new plot, another instance under the same id, or a moved frame.
+    const bool full = !st || st->serial != p.serial.v || !(st->frame.originD == frame.originD) || Vector3Distance(st->frame.east, frame.east) != 0.0f ||
+                      Vector3Distance(st->frame.up, frame.up) != 0.0f || Vector3Distance(st->frame.north, frame.north) != 0.0f;
+    FarSectionCells changed;
+    std::unordered_set<Int3> changedTiles;
+    auto read = [&](Int3 key, const std::vector<Int3>& sectionCells) {
+        changed.push_back({ key, {} });
+        Plot_Stats().farCellsRead += (long)sectionCells.size();
+        PlotFarSectionCells(p, sectionCells, changed.back().second);
+    };
+    if (full) {
+        for (const auto& kv : p.sections) read(kv.first, kv.second.cells);
+    } else {
+        for (const Int3& key : p.farStale) {
+            const auto it = p.sections.find(key);
+            if (it == p.sections.end()) continue;
+            read(key, it->second.cells);
+            for (int i = 0; i < 8; ++i) changedTiles.insert(PlotPointTile(p, PlotSectionCorner(key, i & 1, (i >> 1) & 1, (i >> 2) & 1)));
+        }
+    }
+    p.farStale.clear();
+    cache.updateSections(p.id, p.farVersion, p.serial.v, frame, tiles, full, std::move(changed), changedTiles, dirtyOut);
+}
+
 void Plot::rebuildDirty(const PlanetField* field) {
     if (dirtyKeys.empty()) return;
     PROFILE_SCOPE("plot remesh");
     std::vector<Int3> keys;
     keys.swap(dirtyKeys);
-    for (const Int3& k : keys) { Section& s = sections[k]; buildSection(k, s, s.cells, field); } // buildSection clears s.dirty
+    for (const Int3& k : keys) { Section& s = sections[k]; ++s.gen; buildSection(k, s, s.cells, field); s.drawnGen = s.gen; s.pending = false; } // buildSection clears s.dirty
 }
 
-void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field) {
+bool Plot::sectionSnapshot(Int3 key, const PlanetField* field, SectionInput& out) const {
+    constexpr int kGridSide = kSectionGridSide; // 80 cells: 5 sections wide (key-2..key+2), each 16 cells
+    auto self = sections.find(key);
+    if (self == sections.end() || self->second.cells.empty()) return false;
+    out = SectionInput{};
+    out.key = key;
+    out.grid.assign((size_t)kGridSide * kGridSide * kGridSide, SectionCell{});
+    auto fill = [&](Int3 c) {
+        const int gx = c.x - (key.x * 16 - 32), gy = c.y - (key.y * 16 - 32), gz = c.z - (key.z * 16 - 32);
+        if (gx < 0 || gx >= kGridSide || gy < 0 || gy >= kGridSide || gz < 0 || gz >= kGridSide) return;
+        auto it = cells.find(c);
+        if (it == cells.end()) return;
+        SectionCell& cell = out.grid[((size_t)gz * kGridSide + gy) * kGridSide + gx];
+        const Part& pp = parts[it->second.part];
+        cell.flags |= kCellOccupied;
+        if (PartBlocksSky(pp)) cell.flags |= kCellBlocksSky;
+        if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) cell.flags |= kCellGlass;
+        if (it->second.shape.full) cell.flags |= kCellFull;
+        if (const FreeXform* fm = freeMovedAt(c)) { cell.flags |= kCellFreeMoved; cell.xform = *fm; }
+        cell.shape = it->second.shape;
+    };
+    for (int dx = -2; dx <= 2; ++dx)
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dz = -2; dz <= 2; ++dz) {
+                auto n = sections.find(Int3{ key.x + dx, key.y + dy, key.z + dz });
+                if (n == sections.end()) continue;
+                for (const Int3& c : n->second.cells) fill(c);
+            }
+    out.ownCells.clear(); out.cellSky.clear();
+    for (const Int3& c : self->second.cells) {
+        auto it = cells.find(c);
+        if (it == cells.end()) continue;
+        const Part& pp = parts[it->second.part];
+        SectionCell& cell = out.grid[((size_t)(c.z - (key.z * 16 - 32)) * kGridSide + (c.y - (key.y * 16 - 32))) * kGridSide + (c.x - (key.x * 16 - 32))];
+        cell.color = PlotCellColor(pp);
+        if (!IsSpinningPart(pp.type) && !(gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type))) cell.flags |= kCellMeshed;
+        out.ownCells.push_back(c);
+        float sky = 1.0f;
+        if (field) {
+            const Vector3 centre = toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
+            const float len = Vector3Length(centre);
+            if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), sky);
+        }
+        out.cellSky.push_back(sky);
+    }
+    out.skyProbes = gSkyProbes;
+    out.sunShut = gSunShutFlags.load();
+    out.partAo = !(std::getenv("RAYLIBGAME_PART_AO") && std::getenv("RAYLIBGAME_PART_AO")[0] == '0');
+    out.aoStrength = std::getenv("RAYLIBGAME_PART_AO_STRENGTH") ? (float)std::atof(std::getenv("RAYLIBGAME_PART_AO_STRENGTH")) : 2.0f;
+    out.splitGlass = Translucent_Enabled();
+    return true;
+}
+
+void Plot::uploadSectionMesh(Int3 key, Section& s, const SectionMeshOut& out, uint32_t gen) {
+    if (gen <= s.drawnGen) return;
+    if (s.mesh.vaoId) UnloadMesh(s.mesh);
+    if (s.glass.vaoId) UnloadMesh(s.glass);
+    s.mesh = Mesh{};
+    s.glass = Mesh{};
+    auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
+        if (p.empty() || !IsWindowReady()) return;
+        m.vertexCount = (int)(p.size() / 3);
+        m.triangleCount = m.vertexCount / 3;
+        m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
+        m.normals = (float*)MemAlloc((unsigned int)(n.size() * sizeof(float)));
+        m.colors = (unsigned char*)MemAlloc((unsigned int)cl.size());
+        m.texcoords = (float*)MemAlloc((unsigned int)(sk.size() * sizeof(float)));
+        memcpy(m.vertices, p.data(), p.size() * sizeof(float));
+        memcpy(m.normals, n.data(), n.size() * sizeof(float));
+        memcpy(m.colors, cl.data(), cl.size());
+        memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
+        GpuMemTag gm672_("parts");
+        UploadMesh(&m, false);
+    };
+    if (out.glassRanges.empty()) { upload(s.mesh, out.pos, out.nrm, out.col, out.sky); }
+    else {
+        std::vector<float> op, on, os, gp, gn, gs;
+        std::vector<unsigned char> oc, gc;
+        size_t next = 0, r = 0;
+        const size_t total = out.pos.size() / 3;
+        while (next < total) {
+            const bool inGlass = r < out.glassRanges.size() && next >= out.glassRanges[r].first;
+            const size_t end = inGlass ? out.glassRanges[r].second : (r < out.glassRanges.size() ? out.glassRanges[r].first : total);
+            auto& p = inGlass ? gp : op; auto& n = inGlass ? gn : on; auto& sk = inGlass ? gs : os; auto& cl = inGlass ? gc : oc;
+            p.insert(p.end(), out.pos.begin() + 3 * next, out.pos.begin() + 3 * end);
+            n.insert(n.end(), out.nrm.begin() + 3 * next, out.nrm.begin() + 3 * end);
+            cl.insert(cl.end(), out.col.begin() + 4 * next, out.col.begin() + 4 * end);
+            sk.insert(sk.end(), out.sky.begin() + 2 * next, out.sky.begin() + 2 * end);
+            if (inGlass) ++r;
+            next = end;
+        }
+        upload(s.mesh, op, on, oc, os);
+        upload(s.glass, gp, gn, gc, gs);
+    }
+    gSkyCellReads += out.skyCellReads;
+    s.drawnGen = gen;
+    s.pending = (s.drawnGen != s.gen);
+    if (!s.dirty && !s.pending) dirtyKeys.erase(std::remove(dirtyKeys.begin(), dirtyKeys.end(), key), dirtyKeys.end());
+}
+
+void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field, const SectionMeshCapture* capture) {
     PROFILE_SCOPE("plot section build");
     // (#3564) The millisecond cost of this build, added whatever path the function returns by.
     struct BuildTimer {
@@ -1607,6 +2030,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     s.mesh = Mesh{};
     s.glass = Mesh{};
     s.dirty = false;
+    s.built = true;
     // (#2581) Glass cells go to their own mesh, drawn in the translucent queue: [first, end) vertex ranges in pos.
     const bool splitGlass = Translucent_Enabled();
     std::vector<std::pair<size_t, size_t>> glassRanges;
@@ -1620,6 +2044,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     std::vector<float> pos, nrm, sky; // per vertex u = how buried (1 - sky exposure; parts.vs / parts.fs, #216)
     std::vector<unsigned char> col;
     const Int3 lo = { key.x * kSectionCells, key.y * kSectionCells, key.z * kSectionCells };
+    SectionSkyCells skyCells{ *this, { lo.x - SectionSkyCells::kReach, lo.y - SectionSkyCells::kReach, lo.z - SectionSkyCells::kReach } };
     for (const Int3& c : sectionCells) {
         // Sky exposure of the cell (1 open, 0 buried ~10 m+): the terrain's own rule (materialSky's depth below
         // the original surface), from the cell centre. Parts underground took the full sky ambient (#216).
@@ -1661,10 +2086,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 for (float s : dist) {
                     const Vector3 q = Vector3Add(o, Vector3Scale(ray.d, s));
                     const Int3 qc = { (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
-                    auto it = cells.find(qc);
-                    if (it == cells.end()) continue;
-                    const Part& bp = parts[it->second.part];
-                    if (IsShape(bp.type) && PartPatternOf(bp) != PatGlass) { blocked = true; break; }
+                    if (skyCells.blocks(qc)) { blocked = true; break; }
                 }
                 if (!blocked) open += w;
             }
@@ -1677,7 +2099,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const Vector3 q = Vector3Add(faceMid, Vector3Scale(n, 0.5f));
             Int3 from{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
             if (from == c) ++from.y;
-            return 1.0f - cellSky + SunShutPack(*this, from, cellSky);
+            return 1.0f - cellSky + SunShutPack([&](Int3 b) { return skyCells.blocks(b); }, from, cellSky);
         };
         auto pushSky = [&](float fs) { // vertices without a face of their own
             for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); }
@@ -1696,10 +2118,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return it != vertexSky.end() ? it->second : (vertexSky[key] = faceSky(p, n));
         };
         auto solidCell = [&](Vector3 q) {
-            auto it = cells.find(Int3{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) });
-            if (it == cells.end()) return false;
-            const Part& bp = parts[it->second.part];
-            return IsShape(bp.type) && PartPatternOf(bp) != PatGlass;
+            return skyCells.blocks({ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) });
         };
         // (#933 layer 1) Corner ambient occlusion: a face corner looks at the 3 cells around it in the layer in front of the
         // face (the two sides and the diagonal; both sides solid = the darkest), as voxel games do. Room corners, wall/floor
@@ -1809,10 +2228,11 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         pushSky(cellSky); // anything emitted without a face of its own; "buried" = 1 - sky (meshes without it read 0 = open)
         if (glassCell && pos.size() / 3 > firstVertex) glassRanges.push_back({ firstVertex, pos.size() / 3 });
     }
+    if (capture) const_cast<SectionMeshCapture&>(*capture) = { pos, nrm, sky, col, glassRanges };
     if (pos.empty()) return;
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
     auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
-        if (p.empty()) return;
+        if (p.empty() || !IsWindowReady()) return; // no window (a unit test): nothing to upload to
         m.vertexCount = (int)(p.size() / 3);
         m.triangleCount = m.vertexCount / 3;
         m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
@@ -1902,6 +2322,39 @@ static Matrix PlotSectionModel(const Plot& p, const Planetoid& body, const Rende
     return MatrixMultiply(r, bodyM);
 }
 
+namespace {
+// (#4891) The part meshes' draws into a shadow map, with the depth shader and vertex array state shared: DrawMesh binds
+// and unbinds the shader and the material's textures (resources/depth.fs samples none) around every section. Binds at
+// the first mesh, so a plot with nothing in the cascade touches no GL state.
+class PartDepthDraws {
+public:
+    explicit PartDepthDraws(const Material& m) : material(m) {}
+    PartDepthDraws(const PartDepthDraws&) = delete;
+    PartDepthDraws& operator=(const PartDepthDraws&) = delete;
+    ~PartDepthDraws() {
+        if (!bound) return;
+        rlDisableVertexArray();
+        rlDisableShader();
+    }
+    void draw(const Mesh& mesh, const Matrix& model) {
+        if (!bound) {
+            rlEnableShader(material.shader.id);
+            viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+            stack = rlGetMatrixTransform();
+            bound = true;
+        }
+        rlSetUniformMatrix(material.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(MatrixMultiply(model, stack), viewProj));
+        rlEnableVertexArray(mesh.vaoId); // every caller's mesh is uploaded (GL 4.3: it has a vertex array)
+        if (mesh.indices) rlDrawVertexArrayElements(0, mesh.triangleCount * 3, nullptr);
+        else rlDrawVertexArray(0, mesh.vertexCount);
+    }
+private:
+    const Material& material;
+    Matrix viewProj{}, stack{};
+    bool bound = false;
+};
+}
+
 // (#2672 batch H) The shapes' tile atlas (parts.fs `texture0`): loaded once; missing, the patterns stay procedural. Pixel tiles magnify nearest (#2550), minify through trilinear mips (parts.fs reads each tile's mean at mip 6).
 static Texture2D PartTiles() {
     static Texture2D tex{};
@@ -1977,7 +2430,6 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
     const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
     const double probeMicro0 = probeOn ? GetTime() : 0.0; // (#3564)
-    rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
     if (probeOn) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
     const Matrix view = rlGetMatrixModelview();
@@ -2075,7 +2527,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
-    // (#3564) No rebuild here: Plot::draw runs rebuildDirty / updateMicro once a frame for every plot on the body, and
+    // (#3564) No rebuild here: PlotSet::meshDirty and Plot::draw (updateMicro) run once a frame before this, and
     // the shadow pass runs before the main pass, so a part placed this frame casts its shadow from the next one. What
     // is left is the cull. ctx.frustum is the cascade's frustum (scene.cpp renderCascade puts
     // Frustum::fromViewProj of the cascade's view-projection into the shadow context), so a plot or a section outside
@@ -2088,12 +2540,13 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     const auto casts = [&plotModel, fr](Int3 key) {
         return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM + kFreeReachM);
     };
+    PartDepthDraws draws(depth);
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         // (#3564 B) The section's tile draws its far mesh in the shadow pass (PlotSet::farDepth), so its own sections
         // cast nothing here: one tile, one depth draw.
         if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue;
         if (kv.second.mesh.vaoId && casts(kv.first)) {
-            DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second.mesh, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2104,7 +2557,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 0 && casts(kv.first)) {
-            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2114,7 +2567,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 1 && casts(kv.first)) {
-            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2401,6 +2854,16 @@ bool Plot::removeBelt(int id) {
     return true;
 }
 
+bool Plot::setRunFilter(int id, const std::vector<std::string>& filter) {
+    const auto it = std::find_if(belts.begin(), belts.end(), [id](const ConduitRun& b) { return b.id == id; });
+    if (it == belts.end() || it->kind != ConduitKind::Tube) return false;
+    if (it->filter == filter) return true;
+    it->filter = filter;
+    ++version; // the factory takes the new layout
+    ringFloor = version; // (#3652) as addRun
+    return true;
+}
+
 Plot* PlotSet::byId(uint32_t id) {
     ++Plot_Stats().byIdCalls; // (#3564 B) the linear scan the parts-scale scenario counts: farUpdate builds its own id -> Plot map instead
     for (auto& p : plots) if (p->id == id) return p.get();
@@ -2426,18 +2889,21 @@ static void CardinalFrame(Vector3 up, Vector3& east, Vector3& north) {
     north = Vector3CrossProduct(up, east);
 }
 
-// (#1771) True when the plot's frame equals the cardinal frame its origin recomputes to; 1e-3 absorbs the
-// %.4f origin truncation a load applies, a real rotation is far larger (45 deg moves a component ~0.29).
+// (#1771) True when the plot's frame is exactly the cardinal frame its (float) origin recomputes to; the origin is
+// written with %.17g, so an exact comparison round-trips and any rotation, however small, stores a frame line.
 static bool FrameIsCardinal(const Plot& p) {
     const Vector3 up = Vector3Normalize({ (float)p.origin.x, (float)p.origin.y, (float)p.origin.z });
     Vector3 east, north;
     CardinalFrame(up, east, north);
-    auto off = [](float a, float b) { return fabsf(a - b) > 1e-3f; };
-    return !off(p.east.x, east.x) && !off(p.east.y, east.y) && !off(p.east.z, east.z)
-        && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
+    return p.east.x == east.x && p.east.y == east.y && p.east.z == east.z
+        && p.north.x == north.x && p.north.y == north.y && p.north.z == north.z;
 }
 
-void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
+void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const {
+    // (#5927) blank: every plot (the join snapshot). (#3839) Else an emptied plot a moving load returns to is kept too.
+    const auto written = [&](const Plot& p) {
+        return blank || p.partCount() > 0 || !p.belts.empty() || !p.micro.empty() || Contraption_HoldsPlot(bodyNetId, p.id);
+    };
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
@@ -2445,10 +2911,10 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     for (const auto& p : plots) for (const Part& part : p->parts) if (part.type != PartType::Count && part.tint != 0) anyTint = true;
     bool anyFrame = false; // (#1771) a written plot whose frame is not the cardinal one its origin gives: plots12 stores per-plot "frame" lines
     for (const auto& p : plots)
-        if ((p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) && !FrameIsCardinal(*p)) anyFrame = true;
+        if (written(*p) && !FrameIsCardinal(*p)) anyFrame = true;
     bool anyFree = false; // (#3289) furniture with a free transform: plots13 stores per-plot "free" sections
     for (const auto& p : plots) if (!p->freeX.empty()) anyFree = true;
-    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
+    for (const auto& p : plots) if (written(*p)) ++live;
     const int nc = Contraption_CountFor(*this, bodyNetId); // (#3839 C1e) bodies registered on these plots
     if (nc > 0 || anyTint || anyFrame || anyFree) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
@@ -2465,8 +2931,8 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     // plots14: both of the above (frame lines and free sections) in one save.
     fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
-        if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
-        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        if (!written(*p)) continue;
+        fprintf(f, "plot %u %.17g %.17g %.17g %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
         fprintf(f, "\n");
         if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
@@ -2506,8 +2972,16 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     }
 }
 
+// (#3552) A cell coordinate read from a save: far past any real plot, far enough from the int limits that footprint,
+// section and sky-cache offsets cannot overflow.
+static bool SaneLoadedCell(int x, int y, int z) {
+    constexpr int kMax = 1 << 24; // cells (0.5 m each)
+    return x >= -kMax && x <= kMax && y >= -kMax && y <= kMax && z >= -kMax && z <= kMax;
+}
+
 bool PlotSet::load(FILE* f) {
     plots.clear();
+    int droppedRuns = 0; // (#3587) conduit runs refused on load: one warning for the whole load, at the end
     int n = 0;
     char tag[16] = {};
     if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0 && strcmp(tag, "plots12") != 0 && strcmp(tag, "plots13") != 0 && strcmp(tag, "plots14") != 0)) return false;
@@ -2571,7 +3045,7 @@ bool PlotSet::load(FILE* f) {
             // Old saves: beams were iron.
             // (#1881) the saved number through the file's palette; a type this build doesn't have keeps its slot, empty
             const PartType type = PartPalette_Map(t);
-            if (type == PartType::Count) { p->parts.push_back(dead); continue; }
+            if (type == PartType::Count || !SaneLoadedCell(x, y, z)) { p->parts.push_back(dead); continue; }
             if (!materials && IsBeam(type)) m = BuildMaterialForItem("iron_plate");
             // A part that no longer fits still keeps its slot, so the indices after it don't shift.
             Part part{ type, { x, y, z }, (uint8_t)o, (uint8_t)std::clamp(m, 0, BuildMaterialCount() - 1), (uint8_t)std::clamp(tint, 0, 255) };
@@ -2598,13 +3072,17 @@ bool PlotSet::load(FILE* f) {
             int nb = 0;
             char line[4096];
             if (fscanf(f, " belts %d", &nb) != 1 || nb < 0 || !fgets(line, sizeof line, f)) return false; // (the rest of that line)
-            std::string text;
-            for (int k = 0; k < nb; ++k) { if (!fgets(line, sizeof line, f)) return false; text += line; }
-            std::vector<ConduitRun> runs;
-            if (!Conduit_LoadRuns(text, runs, nullptr)) return false;
-            for (ConduitRun& r : runs)
+            for (int k = 0; k < nb; ++k) { // one line at a time: a bad or over-cap run drops alone, the rest still load
+                if (!fgets(line, sizeof line, f)) return false;
+                std::vector<ConduitRun> runs;
+                if (!Conduit_LoadRuns(line, runs, nullptr) || runs.size() != 1) { // (#3587) a damaged run drops alone, counted for the one end-of-load warning
+                    ++droppedRuns;
+                    continue;
+                }
+                ConduitRun& r = runs[0];
                 if ((r.kind == ConduitKind::Belt || r.kind == ConduitKind::Tube) && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
                     p->belts.push_back(std::move(r));
+            }
         }
         if (hasFree) { // (#3289) a free transform per line; one naming no live part is skipped, offsets clamped (a corrupt value must clamp, not wrap)
             int nf = 0;
@@ -2627,6 +3105,7 @@ bool PlotSet::load(FILE* f) {
                 while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
                 MicroCell cell;
                 if (!MicroCell_Decode(text, cell) || cell.empty()) return false;
+                if (!SaneLoadedCell(cx, cy, cz)) continue; // (#3552)
                 const Int3 key{ cx, cy, cz };
                 if (p->microMin.x > p->microMax.x) p->microMin = p->microMax = key;
                 else {
@@ -2647,35 +3126,24 @@ bool PlotSet::load(FILE* f) {
         for (int k = 0; k < nc; ++k)
             if (!fgets(cline, sizeof cline, f) || !Contraption_LoadLine(cline)) return false;
     }
+    if (droppedRuns > 0) { // (#3587) one warning per load, and the on-screen load notice the game already toasts
+        TraceLog(LOG_WARNING, "plots load: dropped %d damaged conduit run(s)", droppedRuns);
+        if (gSaveNoticeHook) gSaveNoticeHook("Dropped " + std::to_string(droppedRuns) + " damaged conduit run(s) while loading");
+    }
     return true;
 }
 
 // (#3564 B) Main thread, each frame: refresh the per-plot far snapshots, run the tile hysteresis bands, upload the
 // finished tile bakes, then start up to 4 more. The job holds only FarTileCache copies (the snapshot) and the bake,
 // never a Plot, and makes no GL call.
-// PlotSet's `far` cache is private and plots.h is not one of this step's editable files, so the two free far passes
-// (PlotSetFarDraw / PlotSetFarDepth, plotfar.h) read it from here: farUpdate publishes it under the set's address,
-// main thread only, like the cache itself.
-namespace {
-std::unordered_map<const PlotSet*, FarTileCache*>& FarCaches() {
-    static std::unordered_map<const PlotSet*, FarTileCache*> caches;
-    return caches;
-}
-} // namespace
-static const FarTileCache* FarTilesOf(const PlotSet& set) {
-    auto it = FarCaches().find(&set);
-    return it != FarCaches().end() ? it->second : nullptr;
-}
-
 void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
     if (!far) far = std::make_shared<FarTileCache>();
-    FarCaches()[this] = far.get(); // the free far passes (PlotSetFarDraw / PlotSetFarDepth) read it by this set's address
     if (!farJobs) farJobs = std::make_shared<FarJobState>();
     // (#3564 B) Eye in render space, exactly as Plot::draw.
     const Matrix inv = MatrixInvert(rlGetMatrixModelview());
     const Vector3 eye = { inv.m12, inv.m13, inv.m14 };
     std::unordered_map<uint32_t, std::unordered_set<Int3>> tilesOf;
-    std::unordered_set<Int3> dirty;
+    std::unordered_set<Int3>& dirty = farJobs->pending; // (#5492) kept until a job starts for it: past the 4 a frame, or with one in flight
     std::vector<std::pair<Int3, Vector3>> centres;
     int budget = 256;
     for (const auto& plotPtr : plots) {
@@ -2683,18 +3151,15 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
         if (!gOcclusionSkipPlots.empty() && gOcclusionSkipPlots.count(static_cast<uint32_t>(p.id))) { p.farSkipTiles.clear(); continue; } // #134 experiment: a skipped plot draws no near sections, so no tile of it is skipped this frame
         std::unordered_set<Int3> tiles;
         const FarPlotState* st = far->plotState(p.id); // (#3564 B) one lookup: the memo below and the compare further on
-        if (st && st->version == p.farVersion) {
+        if (st && st->version == p.farVersion && st->serial == p.serial.v) {
             tiles = st->tiles; // an unchanged plot keeps its tiles: the memo makes its far cost O(1), not a walk of its sections
         } else {
             p.farTiles(tiles);
         }
         tilesOf[p.id] = tiles;
-        if (!st || st->version != p.farVersion || st->tiles != tiles) {
+        if (!st || st->version != p.farVersion || st->serial != p.serial.v || st->tiles != tiles) {
             if (budget-- <= 0) continue; // the state stays old, rechecked next frame
-            std::vector<FarCell> cells;
-            FarFrame frame;
-            PlotFarSnapshot(p, cells, frame);
-            far->invalidatePlot(p.id, p.farVersion, frame, cells, tiles, dirty);
+            PlotFarSync(*far, p, tiles, dirty);
         }
         for (const Int3& tk : tiles)
             centres.push_back({ tk, Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin)) });
@@ -2727,6 +3192,9 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
             if (t.mesh.vaoId) UnloadMesh(t.mesh);
             t.mesh = {};
             t.ready = false;
+            std::unordered_set<Int3> used; // (#5601) tiles of the plots still in the set
+            for (const auto& kv : tilesOf) for (const Int3& tk2 : kv.second) used.insert(tk2);
+            far->retireIfUnused(tk, used); // no remaining plot uses it: erase, or farUpdate re-bakes the empty tile forever
             continue;
         }
         if (t.mesh.vaoId) UnloadMesh(t.mesh); // a re-bake replaces it
@@ -2749,14 +3217,15 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
         Plot_Stats().farTileTris += (int)t.data.pos.size() / 9;
     }
     // (#3564 B) Jobs: up to 4 tiles a frame, first the dirty ones, then a tile's first bake when it turns far.
-    std::unordered_set<Int3> want = dirty;
+    std::vector<Int3> want(dirty.begin(), dirty.end()); // dirty first
     for (const auto& kv : far->tiles)
-        if (kv.second.farActive && !kv.second.ready && !farJobs->inflight.count(kv.first)) want.insert(kv.first);
+        if (kv.second.farActive && !kv.second.ready && !dirty.count(kv.first)) want.push_back(kv.first);
     int started = 0;
     for (const Int3& tk : want) {
         if (started >= 4) break;
         if (farJobs->inflight.count(tk)) continue;
         farJobs->inflight.insert(tk);
+        dirty.erase(tk);
         ++started;
         auto st = farJobs;
         auto cache = far; // shared_ptr copies: the job outlives the frame, like microJobs
@@ -2772,7 +3241,7 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
 // (#3564 B) Main thread, after the per-plot draw loop of Planetoid::draw: every far tile whose remembered LOD says it is
 // the far one of its plot draws its merged mesh once, in place of the sections Plot::draw skipped this frame.
 void PlotSetFarDraw(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
-    const FarTileCache* far = FarTilesOf(set); // nullptr until farUpdate has made the cache for this set
+    const FarTileCache* far = set.far.get(); // nullptr until farUpdate has made the cache for this set
     if (!far) return;
     // The material exactly as the top of Plot::draw: the parts shader with the tile atlas on its diffuse map.
     static Material material = LoadMaterialDefault();
@@ -2805,9 +3274,10 @@ void PlotSetFarDraw(const PlotSet& set, const Planetoid& body, const RenderConte
 // (#3564 B) Main thread, after the per-plot drawDepth loop of Planetoid::drawDepthOnly: the same tiles cast the same
 // shadows the sections they replaced would have.
 void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
-    const FarTileCache* far = FarTilesOf(set);
+    const FarTileCache* far = set.far.get();
     if (!far || !ctx.depthMaterial) return;
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    PartDepthDraws draws(*ctx.depthMaterial);
     for (const auto& kv : far->tiles) {
         const Int3& tk = kv.first;
         const FarTile& t = kv.second;
@@ -2815,7 +3285,7 @@ void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderCont
         const Vector3 centre = Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin));
         if (!PlotSphereInFrustum(fr, centre, kFarTileHalfDiagM)) continue;
         const Matrix model = body.localModel(far->tileAnchor(tk), ctx.renderOrigin);
-        DrawMesh(t.mesh, *ctx.depthMaterial, model);
+        draws.draw(t.mesh, model);
         ++Plot_Stats().depthDraws;
     }
 }
@@ -2830,8 +3300,20 @@ Plot* PlotSet::adopt(std::unique_ptr<Plot> plot) {
 
 std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
     for (auto it = plots.begin(); it != plots.end(); ++it)
-        if (it->get() == plot) { std::unique_ptr<Plot> p = std::move(*it); plots.erase(it); return p; }
+        if (it->get() == plot) {
+            if (far) { // (#5601) adopt gives the plot a new id in the next set: queue its tiles for re-bake first, so the empty bake unloads the drawn mesh, then drop its state
+                if (farJobs)
+                    if (const FarPlotState* st = far->plotState(plot->id))
+                        for (const Int3& tk : st->tiles) farJobs->pending.insert(tk);
+                far->dropPlot(plot->id);
+            }
+            std::unique_ptr<Plot> p = std::move(*it); plots.erase(it); return p;
+        }
     return nullptr;
+}
+
+const std::unordered_set<Int3>* PlotSet::farPending() const {
+    return farJobs ? &farJobs->pending : nullptr; // (#5601) tests only
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -3125,6 +3607,48 @@ TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
     }
 }
 
+// (#6352) A plot turned 8e-4 rad off cardinal (below the old 1e-3 FrameIsCardinal tolerance) at an origin that needs more
+// than 4 decimals: frame, origin and part corners stay bit-identical over two save/loads, both as the world save writes
+// them and as the join snapshot does (netclient.cpp Plots_Blob: founded mark, blank).
+TEST(PlotSetFrame, NearCardinalPlotIsBitExactOverTwoSaveLoads) {
+    for (const bool join : { false, true }) {
+        SCOPED_TRACE(join ? "join snapshot" : "world save");
+        const Vector3 anchor = Vector3Scale(Vector3Normalize({ 0.28f, 0.81f, -0.52f }), 4321.1234f);
+        Vector3 ce, cn;
+        CardinalFrame(Vector3Normalize(anchor), ce, cn);
+        const Vector3 facing = Vector3Add(Vector3Scale(cn, cosf(8e-4f)), Vector3Scale(ce, sinf(8e-4f)));
+        PlotSet first;
+        Plot* p = first.createAt(1, anchor, facing);
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        ASSERT_GE(p->place({ PartType::Cube, { 40, 2, -30 }, 0, 0 }), 0);
+        const auto bits = [](const Plot& q) {
+            std::string out;
+            const auto add = [&](const auto& v) { out.append((const char*)&v, sizeof v); };
+            add(q.origin.x); add(q.origin.y); add(q.origin.z);
+            add(q.east); add(q.up); add(q.north);
+            for (const Part& part : q.parts)
+                for (int c = 0; c < 8; ++c)
+                    add(q.toBody({ (part.origin.x + (c & 1)) * kCellSize, (part.origin.y + ((c >> 1) & 1)) * kCellSize, (part.origin.z + ((c >> 2) & 1)) * kCellSize }));
+            return out;
+        };
+        const std::string want = bits(*p);
+        PlotSet loaded[2];
+        const PlotSet* from = &first;
+        for (PlotSet& to : loaded) {
+            FILE* f = UnitTest::ScratchFile();
+            ASSERT_NE(f, nullptr);
+            from->save(f, 0, true, join);
+            rewind(f);
+            ASSERT_TRUE(to.load(f));
+            fclose(f);
+            ASSERT_EQ(to.plots.size(), 1u);
+            EXPECT_TRUE(bits(*to.plots[0]) == want);
+            from = &to;
+        }
+    }
+}
+
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
 // of the 6 faces of a block, in each of the 24 orientations, sits flush - every cell in front of the face, the nearest ones
 // touching it - as a 1-cell part does.
@@ -3391,6 +3915,40 @@ TEST(PlotBelts, TubeRunPlaceJoinSaveLoad) {
     EXPECT_EQ(res.joinsRuns[0], 1);
 }
 
+TEST(PlotBelts, CanPlaceRefusesBeltCell) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    EXPECT_EQ(plot->addBelt(run), 1);
+    EXPECT_FALSE(plot->canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "the belt's floor layer is in this cell";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 0, 1, 0 }, 0, 0 })) << "the cell above the belt is free";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 })) << "past the run's end is free";
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1);
+}
+
+TEST(PlotBelts, CanPlaceRefusesTubeCell) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.kind = ConduitKind::Tube; run.material = "tube"; run.size = 2;
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    EXPECT_EQ(plot->addRun(run), 1);
+    EXPECT_FALSE(plot->canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "the tube's slots are in this cell";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 0, 1, 0 }, 0, 0 })) << "the cell above the tube is free";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 })) << "past the run's end is free";
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1);
+}
+
+TEST(PlotBelts, CanPlaceExistingSkipsConduit) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    ASSERT_EQ(plot->addBelt(run), 1);
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1) << "new placement still refuses the run cell";
+    ASSERT_GE(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }, true), 0) << "re-placing an existing part skips the conduit refusal";
+    auto fresh = std::make_unique<Plot>();
+    ASSERT_EQ(fresh->addBelt(run), 1);
+    EXPECT_TRUE(fresh->putAt(2, Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "restore into a run cell";
+}
+
 TEST(PlotBelts, VerticalRunSaveLoad) {
     auto plot = std::make_unique<Plot>();
     plot->id = 6; plot->origin = DVec3(0.0, 100.0, 0.0);
@@ -3410,6 +3968,50 @@ TEST(PlotBelts, VerticalRunSaveLoad) {
     EXPECT_EQ(got[0].material, "basic");
     EXPECT_TRUE(got[0].kind == ConduitKind::Belt);
     EXPECT_TRUE(got[0].points == run.points);
+}
+
+TEST(PlotBelts, OverCapRunDroppedAlone) { // (#3587) an over-cap run drops alone; the good run after it still loads
+    FILE* f = fopen("plot_overcap_test.tmp", "w");
+    ASSERT_NE(f, nullptr);
+    fputs("plots7 1\nplot 1 0 100 0 0 0.0\nwear 0 0.0\nformed 0\nbelts 2\n"
+          "run 1 belt basic 4 2 0 0 0 65537 0 0\n"
+          "run 2 belt basic 4 2 0 0 0 16 0 0\n", f);
+    fclose(f);
+    PlotSet back;
+    f = fopen("plot_overcap_test.tmp", "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f)) << "one over-cap run must not fail the whole load";
+    fclose(f);
+    std::remove("plot_overcap_test.tmp");
+    ASSERT_EQ(back.plots.size(), 1u);
+    const std::vector<ConduitRun>& got = back.plots[0]->belts;
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, 2);
+    EXPECT_TRUE(got[0].points == std::vector<CInt3>({ { 0, 0, 0 }, { 16, 0, 0 } }));
+}
+
+TEST(PlotBelts, MalformedRunDroppedAlone) { // (#3587) a malformed run drops alone, the good run stays, the load succeeds, dropped count is 1
+    FILE* f = fopen("plot_malformed_test.tmp", "w");
+    ASSERT_NE(f, nullptr);
+    fputs("plots7 1\nplot 1 0 100 0 0 0.0\nwear 0 0.0\nformed 0\nbelts 2\n"
+          "run 1 belt basic 4 2 0 0 0 16 0 0\n"
+          "run not-a-run\n", f);
+    fclose(f);
+    std::string notice;
+    auto oldHook = gSaveNoticeHook;
+    gSaveNoticeHook = [&](const std::string& s) { notice = s; };
+    PlotSet back;
+    f = fopen("plot_malformed_test.tmp", "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f)) << "one malformed run must not fail the whole load";
+    fclose(f);
+    gSaveNoticeHook = oldHook;
+    std::remove("plot_malformed_test.tmp");
+    ASSERT_EQ(back.plots.size(), 1u);
+    const std::vector<ConduitRun>& got = back.plots[0]->belts;
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, 1);
+    EXPECT_NE(notice.find("Dropped 1 damaged conduit run(s)"), std::string::npos); // dropped count is 1
 }
 
 // #1881: part types are saved by name. Every type has its own name, the palette line maps back to itself, the frozen
@@ -3451,9 +4053,37 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
-    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#1275)
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 20);
+    EXPECT_EQ((int)PartType::Alternator + 1, (int)PartType::RockTug); // (#1279) appended after
+    EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
+    EXPECT_EQ((int)PartType::AnchorStone + 1, (int)PartType::StorageController); // (#3815)
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 34);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
+}
+TEST(StorageParts, AppendedWithSaveNamesRoundTrip) {
+    EXPECT_EQ((int)PartType::StorageController, (int)PartType::AnchorStone + 1);
+    EXPECT_EQ((int)PartType::StorageDrive, (int)PartType::StorageController + 1);
+    EXPECT_EQ((int)PartType::StorageInterface, (int)PartType::StorageDrive + 1);
+    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::StorageInterface + 1);
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    const struct { PartType t; const char* save; const char* name; } rows[] = {
+        { PartType::StorageController, "StorageController", "storage controller" },
+        { PartType::StorageDrive, "StorageDrive", "storage drive" },
+        { PartType::StorageInterface, "StorageInterface", "storage interface" },
+        { PartType::StorageTerminal, "StorageTerminal", "storage terminal" } };
+    for (const auto& r : rows) {
+        EXPECT_STREQ(PartSaveName(r.t), r.save);
+        EXPECT_EQ(PartFromSaveName(r.save), r.t);
+        EXPECT_STREQ(PartName(r.t), r.name);
+        EXPECT_TRUE(IsMachine(r.t));
+        if (r.t == PartType::StorageController) EXPECT_STREQ(PartMachineName(r.t), "storage_controller");
+        else EXPECT_EQ(PartMachineName(r.t), nullptr);
+        std::vector<std::pair<Int3, CellShape>> cells;
+        PartCells(r.t, cells);
+        ASSERT_EQ(cells.size(), 1u);
+        EXPECT_TRUE(cells[0].second.full);
+    }
 }
 TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
@@ -3641,6 +4271,128 @@ TEST(PlotsNewParts, DecorPattern) {
         EXPECT_NE(pat(t, 0), PatMachine) << "type " << (int)t;
 }
 
+TEST(AnchorStone, PartAndSaveName) {
+    EXPECT_STREQ(PartSaveName(PartType::AnchorStone), "AnchorStone");
+    EXPECT_EQ(PartFromSaveName("AnchorStone"), PartType::AnchorStone);
+    EXPECT_STREQ(PartName(PartType::AnchorStone), "anchor stone");
+    EXPECT_STREQ(PartCostItem(PartType::AnchorStone), "anchor_stone");
+    EXPECT_EQ(PartS0Water(PartType::AnchorStone), S0Water::AsBefore);
+    EXPECT_FALSE(IsMachine(PartType::AnchorStone));
+}
+
+TEST(GlyphCrusher, PartAndData) { // (#3794)
+    EXPECT_EQ((int)PartType::GlyphCrusher, (int)PartType::StorageTerminal + 1);
+    EXPECT_STREQ(PartSaveName(PartType::GlyphCrusher), "GlyphCrusher");
+    EXPECT_EQ(PartFromSaveName("GlyphCrusher"), PartType::GlyphCrusher);
+    EXPECT_STREQ(PartName(PartType::GlyphCrusher), "glyph crusher");
+    EXPECT_STREQ(PartMachineName(PartType::GlyphCrusher), "glyph_crusher");
+    EXPECT_STREQ(PartCostItem(PartType::GlyphCrusher), "glyph_crusher");
+    EXPECT_EQ(PartS0Water(PartType::GlyphCrusher), S0Water::Wall);
+    EXPECT_TRUE(IsMachine(PartType::GlyphCrusher));
+    // A fresh DB: loadExtra on the shared one would add magic recipes to other tests' counts.
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_TRUE(db.loadExtra("resources/data/magic_items.txt"));
+    int crushers = 0;
+    for (const Recipe& r : db.recipes()) {
+        if (r.output != "glyph_crusher") continue;
+        ++crushers;
+        for (const auto& in : r.inputs)
+            EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
+                << "unexpected input " << in.first;
+    }
+    EXPECT_EQ(crushers, 0) << "glyph_crusher recipe hidden until the crusher does a job (#3794)";
+    const auto splitPipe = [](const std::string& line) {
+        std::vector<std::string> cols; std::stringstream ss(line); std::string c;
+        while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
+        return cols;
+    };
+    bool foundMachine = false;
+    std::ifstream machines("resources/data/machines.txt");
+    ASSERT_TRUE(machines.good());
+    for (std::string line; std::getline(machines, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        if (cols.empty() || cols[0] != "glyph_crusher") continue;
+        foundMachine = true;
+        ASSERT_GE(cols.size(), 4u);
+        EXPECT_EQ(cols[1], "0"); // volts
+        EXPECT_EQ(cols[2], "none"); // power
+        EXPECT_EQ(cols[3], "0"); // EU
+    }
+    EXPECT_TRUE(foundMachine) << "no glyph_crusher row in machines.txt";
+    std::vector<int> materials;
+    std::ifstream works("resources/data/glyph_works.txt");
+    ASSERT_TRUE(works.good());
+    for (std::string line; std::getline(works, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        ASSERT_EQ(cols.size(), 4u) << line;
+        if (cols[0] != "glyph_crusher") continue; // later chunks append other machines
+        const int mana = std::stoi(cols[3]);
+        EXPECT_GT(mana, 0) << line;
+        materials.push_back(std::stoi(cols[2]));
+    }
+    std::sort(materials.begin(), materials.end());
+    EXPECT_EQ(materials, (std::vector<int>{ 0, 1, 2 }));
+}
+
+TEST(GlyphMover, PartAndData) { // (#3794)
+    EXPECT_STREQ(PartSaveName(PartType::GlyphMover), "GlyphMover");
+    EXPECT_EQ(PartFromSaveName("GlyphMover"), PartType::GlyphMover);
+    EXPECT_STREQ(PartName(PartType::GlyphMover), "glyph mover");
+    EXPECT_STREQ(PartMachineName(PartType::GlyphMover), "glyph_mover");
+    EXPECT_STREQ(PartCostItem(PartType::GlyphMover), "glyph_mover");
+    EXPECT_EQ(PartS0Water(PartType::GlyphMover), S0Water::Wall);
+    EXPECT_TRUE(IsMachine(PartType::GlyphMover));
+    // A fresh DB: loadExtra on the shared one would add magic recipes to other tests' counts.
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_TRUE(db.loadExtra("resources/data/magic_items.txt"));
+    int movers = 0;
+    for (const Recipe& r : db.recipes()) {
+        if (r.output != "glyph_mover") continue;
+        ++movers;
+        for (const auto& in : r.inputs)
+            EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
+                << "unexpected input " << in.first;
+    }
+    EXPECT_EQ(movers, 0) << "glyph_mover recipe hidden until the mover does a job (#3794)";
+    const auto splitPipe = [](const std::string& line) {
+        std::vector<std::string> cols; std::stringstream ss(line); std::string c;
+        while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
+        return cols;
+    };
+    bool foundMachine = false;
+    std::ifstream machines("resources/data/machines.txt");
+    ASSERT_TRUE(machines.good());
+    for (std::string line; std::getline(machines, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        if (cols.empty() || cols[0] != "glyph_mover") continue;
+        foundMachine = true;
+        ASSERT_GE(cols.size(), 4u);
+        EXPECT_EQ(cols[1], "0"); // volts
+        EXPECT_EQ(cols[2], "none"); // power
+        EXPECT_EQ(cols[3], "0"); // EU
+    }
+    EXPECT_TRUE(foundMachine) << "no glyph_mover row in machines.txt";
+    std::vector<int> materials;
+    std::ifstream works("resources/data/glyph_works.txt");
+    ASSERT_TRUE(works.good());
+    for (std::string line; std::getline(works, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        ASSERT_EQ(cols.size(), 4u) << line;
+        if (cols[0] != "glyph_mover") continue; // later chunks append other machines
+        const int mana = std::stoi(cols[3]);
+        EXPECT_GT(mana, 0) << line;
+        materials.push_back(std::stoi(cols[2]));
+    }
+    std::sort(materials.begin(), materials.end());
+    EXPECT_EQ(materials, (std::vector<int>{ 0, 1, 2 }));
+}
+
 // ---- Fuzz (#3526): a damaged plots block loads or is refused; it never crashes, hangs or asks for 64 MB at once ----
 #include "fuzz_util.h"
 TEST(FuzzSaves, PlotSetLoad) {
@@ -3661,6 +4413,31 @@ TEST(FuzzSaves, PlotSetLoad) {
         });
 }
 
+// (#3552) A cell at the int limits in a save is dropped at the reader; a part keeps its slot so later indices do not shift.
+TEST(PlotSetSave, LoadDropsCellsAtIntLimits) {
+    MicroCell bit;
+    bit.setBox(0, 0, 0, 1, 1, 1, 0);
+    const std::string micro = MicroCell_Encode(bit);
+    const std::string path = UnitTest::ScratchDir() + "/plots.txt";
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "plots9 1\nplot 1 0.0 60000.0 0.0 3 0.0\n0 0 0 2147483646 0 0\n0 -2147483648 0 0 0 0\n0 1 2 3 0 0\n"
+               "wear 0 0.00\nformed 0\nbelts 0\nmicro 2\n2147483647 0 0 %s\n4 5 6 %s\n", micro.c_str(), micro.c_str());
+    rewind(f);
+    PlotSet set;
+    const bool ok = set.load(f);
+    fclose(f);
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(set.plots.size(), 1u);
+    const Plot& p = *set.plots[0];
+    ASSERT_EQ(p.parts.size(), 3u);
+    EXPECT_EQ(p.parts[0].type, PartType::Count);
+    EXPECT_EQ(p.parts[1].type, PartType::Count);
+    EXPECT_EQ(p.partAt({ 1, 2, 3 }), 2);
+    EXPECT_EQ(p.micro.size(), 1u);
+    EXPECT_EQ(p.micro.count({ 4, 5, 6 }), 1u);
+}
+
 TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_STREQ(PartSaveName(PartType::Piston), "Piston");
     EXPECT_EQ(PartFromSaveName("Piston"), PartType::Piston);
@@ -3671,8 +4448,50 @@ TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_TRUE(rec) << "no recipe piston";
 }
 
+TEST(PartBearing, AppendedWithSaveNameItemRecipeAndOneCell) {
+    EXPECT_STREQ(PartSaveName(PartType::Bearing), "Bearing");
+    EXPECT_EQ(PartFromSaveName("Bearing"), PartType::Bearing);
+    EXPECT_STREQ(PartCostItem(PartType::Bearing), "bearing");
+    EXPECT_TRUE(IsContraptionDrive(PartType::Bearing));
+    UnitTest::EnsureItemDB();
+    EXPECT_NE(itemDB.find("bearing"), nullptr) << "no item bearing";
+    bool rec = false;
+    for (const Recipe& r : itemDB.recipes()) rec |= (r.output == "bearing");
+    EXPECT_TRUE(rec) << "no recipe bearing";
+    std::vector<std::pair<Int3, CellShape>> cells;
+    PartCells(PartType::Bearing, cells); // static in this file
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_TRUE(cells[0].second.full);
+}
+
+TEST(PartGantry, AppendedWithSaveNamesItemsAndRecipes) {
+    EXPECT_EQ((int)PartType::GantryShaft, (int)PartType::Bearing + 1); // (#3839)
+    EXPECT_TRUE(IsContraptionDrive(PartType::GantryCarriage));
+    EXPECT_TRUE(IsRotationPart(PartType::GantryShaft));
+    UnitTest::EnsureItemDB();
+    struct Row { PartType t; const char* save; const char* item; bool full; } rows[] = {
+        { PartType::GantryShaft, "GantryShaft", "gantry_shaft", false }, { PartType::GantryCarriage, "GantryCarriage", "gantry_carriage", true } };
+    for (const Row& r : rows) {
+        EXPECT_EQ(PartFromSaveName(r.save), r.t) << r.save;
+        EXPECT_STREQ(PartCostItem(r.t), r.item);
+        EXPECT_NE(itemDB.find(r.item), nullptr) << "no item " << r.item;
+        bool rec = false;
+        for (const Recipe& rc : itemDB.recipes()) rec |= (rc.output == r.item);
+        EXPECT_TRUE(rec) << "no recipe " << r.item;
+        std::vector<std::pair<Int3, CellShape>> cells;
+        PartCells(r.t, cells); // static in this file
+        ASSERT_EQ(cells.size(), 1u);
+        EXPECT_EQ(cells[0].second.full, r.full) << "a load walks into a carriage, never into its rail: " << r.save;
+    }
+}
+
 TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
-    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
+    EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
+    EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
+    EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -3716,7 +4535,12 @@ TEST(StationParts, DockingPortSocketBitSurvivesPlace) {
 
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
-    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
+    EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
+    EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
+    EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
@@ -3968,6 +4792,238 @@ TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
     const long before = Plot_Stats().byIdCalls;
     plots.farUpdate(body, ctx);
     EXPECT_EQ(Plot_Stats().byIdCalls, before);
+}
+
+// (#5690) A spent budget still builds one section a call, the nearest to the eye first; the rest stay dirty. The
+// sections are emptied first, so no mesh is uploaded (no GL here).
+TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "0");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    const Int3 near = { 5, 5, 5 }, far = { 5 + 10 * kSectionCells, 5, 5 };
+    const int a = p->place({ PartType::Cube, far, 0, 0 }), b = p->place({ PartType::Cube, near, 0, 0 });
+    ASSERT_TRUE(p->remove(a));
+    ASSERT_TRUE(p->remove(b));
+    ASSERT_EQ(p->dirtySectionCount(), 2);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf(near)), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 0.0);
+    EXPECT_EQ(p->dirtySectionCount(), 1);
+    EXPECT_FALSE(p->sectionDirtyAt(near));
+    EXPECT_TRUE(p->sectionDirtyAt(far));
+    plots.meshDirty(body, origin, eye, 0.0);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+}
+
+// (#6693) First builds are capped per call, nearest first; remeshes are not capped.
+TEST(PlotMeshBudget, FirstBuildsCappedPerCallNearestFirst) {
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "0");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (int i = 0; i < 8; ++i) {
+        const int id = p->place({ PartType::Cube, { 5 + i * kSectionCells, 5, 5 }, 0, 0 });
+        ASSERT_GE(id, 0);
+        ASSERT_TRUE(p->remove(id));
+    }
+    ASSERT_EQ(p->dirtySectionCount(), 8);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf({ 5, 5, 5 })), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 8 - 4);
+    for (int i = 0; i < 4; ++i) EXPECT_FALSE(p->sectionDirtyAt({ 5 + i * kSectionCells, 5, 5 }));
+    EXPECT_TRUE(p->sectionDirtyAt({ 5 + 4 * kSectionCells, 5, 5 }));
+    EXPECT_TRUE(p->sectionDirtyAt({ 5 + 7 * kSectionCells, 5, 5 }));
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+}
+
+// (#5690) An art swap dirties only the sections holding a part whose answer changed.
+TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "0");
+    Planetoid body("remesh-where-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    const Int3 cube = { 5, 5, 5 }, chest = { 5 + 10 * kSectionCells, 5, 5 };
+    ASSERT_GE(p->place({ PartType::Cube, cube, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Chest, chest, 0, 0 }), 0);
+    auto* const hook = gPartArtModelOf;
+    gPartArtModelOf = [](const Part&) { return true; }; // every part drawn by a model: empty meshes, no GL upload
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+    gPartArtModelOf = hook;
+    ASSERT_EQ(p->dirtySectionCount(), 0);
+    p->remeshWhere([](const Part& q) { return q.type == PartType::Chest; });
+    EXPECT_EQ(p->dirtySectionCount(), 1);
+    EXPECT_TRUE(p->sectionDirtyAt(chest));
+    EXPECT_FALSE(p->sectionDirtyAt(cube));
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+}
+
+// (#5870) A PlotSet made where a destroyed one was (a world load) must not draw the dead set's far cache: PlotSetFarDepth
+// runs before the new set's first farUpdate. The memory is reused on purpose; game_tests_san reports a stale read.
+TEST(PlotFarLifetime, ANewSetAtADeadSetsAddressHasNoFarCache) {
+    Planetoid body("far-lifetime-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    Material depth{};
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    ctx.depthMaterial = &depth;
+    alignas(PlotSet) unsigned char mem[sizeof(PlotSet)];
+    PlotSet* first = new (mem) PlotSet;
+    first->farUpdate(body, ctx); // no plots: makes the cache, starts no job that would keep it alive
+    first->~PlotSet();
+    PlotSet* second = new (mem) PlotSet;
+    const long before = Plot_Stats().depthDraws;
+    PlotSetFarDepth(*second, body, ctx);
+    EXPECT_EQ(Plot_Stats().depthDraws, before);
+    second->~PlotSet();
+}
+
+// (#5601) A released plot (adopted by another set under a new id) must leave this set's far cache: no state, no bake.
+TEST(PlotFarRelease, ReleasedPlotLeavesTheFarCache) {
+    Planetoid body("far-release-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t id = p->id;
+    const Int3 tile = FarTileOfD(p->origin);
+    set.farUpdate(body, ctx); // syncs the plot into the set's far cache
+    ASSERT_NE(set.farCache(), nullptr);
+    ASSERT_NE(set.farCache()->plotState(id), nullptr);
+    FarMeshData before;
+    set.farCache()->bakeTile(tile, before);
+    EXPECT_FALSE(before.pos.empty());
+    std::unique_ptr<Plot> released = set.release(p);
+    ASSERT_NE(released, nullptr);
+    ASSERT_NE(set.farPending(), nullptr);
+    EXPECT_TRUE(set.farPending()->count(tile) > 0); // (#5601) the tile is queued for re-bake, so farUpdate unloads the drawn mesh
+    EXPECT_EQ(set.farCache()->plotState(id), nullptr);
+    FarMeshData after;
+    set.farCache()->bakeTile(tile, after);
+    EXPECT_TRUE(after.pos.empty());
+}
+
+TEST(PlotFarRelease, MovedPlotLeavesTheSourceFarCache) {
+    Planetoid body("far-move-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    PlotSet source, dest;
+    Plot* p = source.createAt(1, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t id = p->id;
+    const Int3 tile = FarTileOfD(p->origin);
+    source.farUpdate(body, ctx);
+    ASSERT_NE(source.farCache()->plotState(id), nullptr);
+    Plot* moved = dest.adopt(source.release(p));
+    ASSERT_NE(moved, nullptr);
+    EXPECT_EQ(source.farCache()->plotState(id), nullptr);
+    FarMeshData after;
+    source.farCache()->bakeTile(tile, after);
+    EXPECT_TRUE(after.pos.empty());
+    ASSERT_NE(source.farPending(), nullptr);
+    EXPECT_GT(source.farPending()->count(tile), 0u);
+    dest.farUpdate(body, ctx);
+    ASSERT_NE(dest.farCache()->plotState(moved->id), nullptr);
+    FarMeshData destData;
+    dest.farCache()->bakeTile(tile, destData);
+    EXPECT_FALSE(destData.pos.empty());
+}
+
+TEST(PlotFarRelease, RetireIfUnusedErasesOnlyUnusedTiles) {
+    FarTileCache cache;
+    const Int3 tile{ 3, 0, -2 };
+    cache.tiles[tile].farActive = true;
+    cache.retireIfUnused(tile, {}); // no remaining plot uses it: erased, so farUpdate stops re-baking it
+    EXPECT_EQ(cache.tiles.count(tile), 0u);
+    cache.tiles[tile].farActive = true;
+    cache.retireIfUnused(tile, { tile }); // a remaining plot still reaches it: kept
+    EXPECT_EQ(cache.tiles.count(tile), 1u);
+}
+
+// (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.
+TEST(PlotFarIncremental, OneEditReadsOnlyTheTouchedSections) {
+    long read[2] = {};
+    const int sizes[2] = { 4, 16 }; // sections per side of a slab: 16x the parts
+    for (int i = 0; i < 2; ++i) {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+        ASSERT_NE(p, nullptr);
+        for (int x = 0; x < sizes[i] * 16; ++x)
+            for (int z = 0; z < sizes[i] * 16; ++z) ASSERT_GE(p->place({ PartType::Cube, { x, 0, z }, 0, 0 }), 0);
+        FarTileCache cache;
+        std::unordered_set<Int3> tiles, dirty;
+        p->farTiles(tiles);
+        PlotFarSync(cache, *p, tiles, dirty);
+        FarMeshData data;
+        cache.bakeTile(FarTileOfD(p->origin), data);
+        ASSERT_GE(p->place({ PartType::Cube, { 8, 1, 8 }, 0, 0 }), 0);
+        const long before = Plot_Stats().farCellsRead, mergedBefore = cache.cellsMerged;
+        PlotFarSync(cache, *p, tiles, dirty);
+        read[i] = Plot_Stats().farCellsRead - before;
+        cache.bakeTile(FarTileOfD(p->origin), data);
+        EXPECT_LE(cache.cellsMerged - mergedBefore, 7 * 16 * 16 * 16) << "a bake after one edit merges only the touched sections";
+    }
+    EXPECT_EQ(read[0], read[1]) << "what an edit reads must not grow with the plot";
+    EXPECT_LE(read[1], 7 * 16 * 16 * 16);
+    EXPECT_GT(read[1], 0);
+}
+
+// (#5492) Merged section by section the far copy has the faces of the whole plot's merge, after edits too (a cell on a
+// section border placed and removed changes the neighbour section's hidden faces).
+TEST(PlotFarIncremental, SectionsBakeTheSameSurfaceAsTheWholePlot) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 1.0f, 1.0f, 1.0f });
+    ASSERT_NE(p, nullptr);
+    int border = -1; // the row cell just past the section border, with a neighbour in the first section
+    for (int x = 10; x < 22; ++x)
+        for (int y = 0; y < 3; ++y) {
+            const int part = p->place({ PartType::Cube, { x, y, 3 }, 0, 0 });
+            ASSERT_GE(part, 0);
+            if (x == 16 && y == 1) border = part;
+        }
+    auto area = [](const FarMeshData& d) {
+        double sum = 0.0;
+        for (size_t i = 0; i + 8 < d.pos.size(); i += 9) {
+            const Vector3 a{ d.pos[i], d.pos[i + 1], d.pos[i + 2] }, b{ d.pos[i + 3], d.pos[i + 4], d.pos[i + 5] }, c{ d.pos[i + 6], d.pos[i + 7], d.pos[i + 8] };
+            sum += 0.5 * Vector3Length(Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a)));
+        }
+        return sum;
+    };
+    FarTileCache cache;
+    std::unordered_set<Int3> tiles, dirty;
+    auto check = [&](const char* when) {
+        tiles.clear();
+        p->farTiles(tiles);
+        PlotFarSync(cache, *p, tiles, dirty);
+        std::vector<FarCell> cells; FarFrame frame;
+        PlotFarSnapshot(*p, cells, frame);
+        FarTileCache whole;
+        whole.invalidatePlot(1, 1, frame, cells, tiles, dirty);
+        double a = 0.0, b = 0.0;
+        for (const Int3& tk : tiles) {
+            FarMeshData inc, all;
+            cache.bakeTile(tk, inc);
+            whole.bakeTile(tk, all);
+            a += area(inc);
+            b += area(all);
+        }
+        EXPECT_GT(b, 0.0) << when;
+        EXPECT_NEAR(a, b, 1e-3) << when;
+    };
+    check("first");
+    ASSERT_TRUE(p->remove(border));
+    check("removed on a border"); // (15,1,3)'s +x face shows: its section must be re-read
+    ASSERT_GE(p->place({ PartType::Cube, { 16, 1, 3 }, 0, 0 }), 0);
+    check("placed on a border");
 }
 
 // (#3652) A fresh cursor (seen 0) reads lost without visiting; an interior place after it delivers just its own
@@ -4358,6 +5414,25 @@ TEST(PlotDecor, MoveRotateAndRefuse) {
     EXPECT_EQ(p->moveDecor(99, { 3, 1, 1 }, FreeXform{}), -1);
 }
 
+TEST(PlotDecor, MoveDecorRunCellRefusedAndOutOfRunCellMoves) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    const int a = p->placeDecor(PartType::Table, { 1, 0, 0 }, 4, 4, 0);
+    ASSERT_GE(a, 0);
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } }; // cells x=0,1,2: the decor already sits in a run cell
+    ASSERT_EQ(p->addBelt(run), 1);
+    EXPECT_EQ(p->moveDecor(a, { 2, 0, 0 }, FreeXform{}), -1) << "into a new run cell refuses";
+    EXPECT_EQ(p->partAt({ 1, 0, 0 }), a) << "a refused move leaves the part where it was";
+    const int n = p->moveDecor(a, { 5, 0, 0 }, FreeXform{ 2, 3, 100 });
+    ASSERT_GE(n, 0) << "moving out of a run cell to a free cell succeeds";
+    EXPECT_EQ(p->partAt({ 5, 0, 0 }), n);
+    EXPECT_EQ(p->partAt({ 1, 0, 0 }), -1);
+    EXPECT_EQ(p->moveDecor(n, { 1, 0, 0 }, FreeXform{}), -1) << "back into a run cell refuses";
+    EXPECT_EQ(p->partAt({ 5, 0, 0 }), n);
+}
+
 // (#3289) An in-place turn marks the part's cells changed (re-mesh, net diff); a cross-cell move keeps the part's damage.
 TEST(PlotDecor, TurnMarksCellsAndMoveKeepsDamage) {
     PlotSet set;
@@ -4496,6 +5571,14 @@ TEST(PlotFreeDecor, FramesAndFreeDecorTogetherSaveAsPlots14AndLoad) {
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+TEST(Plot, MicroPendingCountsDirtySections) {
+    Plot pl; EXPECT_EQ(pl.microPending(), 0);
+    pl.microDirty.insert({ 0, 0, 0 }); EXPECT_EQ(pl.microPending(), 1);
+    pl.microDirty.clear(); pl.microAllDirty = false; EXPECT_EQ(pl.microPending(), 0);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
 TEST(Plot, RestoreAndPutAtKeepPartIndices) {
     Plot pl;
     ASSERT_EQ(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
@@ -4514,5 +5597,338 @@ TEST(Plot, RestoreAndPutAtKeepPartIndices) {
     EXPECT_EQ(empty.parts.size(), 5u);
     EXPECT_EQ(empty.partAt({ 1, 0, 0 }), 4);
     EXPECT_EQ(empty.partCount(), 1);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionSnapshot, GridFlagsAndOwnCells) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    ASSERT_GE(p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p.place({ PartType::Block, { 20, 5, 5 }, 0, 0 }), 0);
+    SectionInput out;
+    ASSERT_TRUE(p.testSectionSnapshot({ 0, 0, 0 }, nullptr, out));
+    EXPECT_EQ(out.ownCells, (std::vector<Int3>{{ 5, 5, 5 }}));
+    auto at = [&](Int3 c) { return out.grid[((size_t)(c.z + 32) * 80 + (c.y + 32)) * 80 + (c.x + 32)]; };
+    EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellOccupied);
+    EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellBlocksSky);
+    EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellMeshed);
+    EXPECT_TRUE(at({ 20, 5, 5 }).flags & kCellOccupied);
+}
+TEST(PlotSectionSnapshot, EmptySectionReturnsFalse) {
+    Plot p;
+    SectionInput out;
+    EXPECT_FALSE(p.testSectionSnapshot({ 3, 3, 3 }, nullptr, out));
+}
+TEST(PlotSectionGen, TouchBumpsGenEveryEdit) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    const uint32_t before = p.testSectionGen({ 0, 0, 0 });
+    const int idx = p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 });
+    ASSERT_GE(idx, 0);
+    ASSERT_TRUE(p.remove(idx));
+    EXPECT_GE(p.testSectionGen({ 0, 0, 0 }) - before, 2u);
+    EXPECT_TRUE(p.sectionDirtyAt({ 5, 5, 5 }));
+    p.rebuildNow(nullptr);
+    EXPECT_FALSE(p.sectionDirtyAt({ 5, 5, 5 }));
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionJobs, DefaultOnWithoutEnv) {
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // submitted and pending on the worker path, not built synchronously
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+}
+TEST(PlotSectionJobs, WorkerDrainsToClean) {
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // pending
+    for (int i = 0; i < 2000 && (p->sectionDirtyAt({ 5, 5, 5 }) || p->dirtySectionCount() != 0); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+    }
+    EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+}
+// (#6693) First builds are capped per call on the worker path too; submitted sections leave dirtyKeys, pending.
+TEST(PlotSectionJobs, FirstBuildsCappedPerCall) {
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (int i = 0; i < 8; ++i) {
+        const int id = p->place({ PartType::Cube, { 5 + i * kSectionCells, 5, 5 }, 0, 0 });
+        ASSERT_GE(id, 0);
+        ASSERT_TRUE(p->remove(id));
+    }
+    ASSERT_EQ(p->dirtySectionCount(), 8);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf({ 5, 5, 5 })), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 8 - 4);
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionJobs, SecondEditDuringJobKeepsPending) {
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0); // submit
+    ASSERT_GE(p->place({ PartType::Cube, { 6, 5, 5 }, 0, 0 }), 0); // second edit, same section
+    for (int i = 0; i < 20000 && (p->sectionDirtyAt({ 5, 5, 5 }) || p->dirtySectionCount() != 0); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+    }
+    EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionJobs, AtLeastOneSnapshotPerCall) {
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // submitted and pending, not built synchronously
+    for (int i = 0; i < 2000 && p->sectionDirtyAt({ 5, 5, 5 }); ++i) { // zero budget every call: the result must still land
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
+        std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#5492) A section build's light probes read a cell of the plot's map once, however many rays pass through it: in a large
+// plot each read misses the CPU cache. One hollow 10x10x10 building: no ray leaves the 44^3 cells around it.
+TEST(PlotSectionJobs, WorkerPathCountsBuilds) {
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    const long buildsBefore = Plot_Stats().sectionBuilds;
+    const double msBefore = Plot_Stats().buildMs;
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0); // submits a worker build
+    for (int i = 0; i < 50 && p->sectionDirtyAt({ 5, 5, 5 }); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+        std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_GE(Plot_Stats().sectionBuilds, buildsBefore + 1);
+    EXPECT_GT(Plot_Stats().buildMs, msBefore);
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionBuild, LightProbesReadEachCellOnce) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    for (int x = 0; x < 10; ++x)
+        for (int y = 0; y < 10; ++y)
+            for (int z = 0; z < 10; ++z)
+                if (x == 0 || x == 9 || y == 0 || y == 9 || z == 0 || z == 9) {
+                    ASSERT_GE(p.place(Part{ PartType::Cube, { x + 3, y + 3, z + 3 }, 0, 0 }), 0);
+                }
+    const long before = Plot_SkyCellReads();
+    p.rebuildNow(nullptr);
+    EXPECT_GT(Plot_SkyCellReads(), before);
+    EXPECT_LE(Plot_SkyCellReads() - before, 44L * 44 * 44);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionBuild, ByteForByteAgainstOldPath) {
+    // (#3564) The snapshot + Section_Mesh path must produce exactly what the old buildSection path captured.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = false; // same input for both builds: no sky-probe sampling
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Slope, { 6, 5, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Block, { 5, 6, 5 }, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap; // old path: buildSection into a capture
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in; // new path: snapshot, then mesh it
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionBuild, ByteForByteProbesOnRoof) {
+    // Probes ON (the default): a roof 11 cells above a top-of-section cube must dim its top face in both paths.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = true;
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 15, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 26, 5 }, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap;
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in;
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionBuild, ByteForByteProbesOnOverhang) {
+    // Probes ON: an overhang over only the x=5 column of a wall must dim that column more than x=6.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = true;
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (const Int3 c : { Int3{ 5, 5, 5 }, Int3{ 5, 6, 5 }, Int3{ 5, 7, 5 }, Int3{ 6, 5, 5 }, Int3{ 6, 6, 5 }, Int3{ 5, 8, 5 } })
+        ASSERT_GE(p->place({ PartType::Cube, c, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap;
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in;
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionBuild, ByteForByteProbesOnDistances15And16) {
+    // Probes ON: (6,7,5) is hit only by the 1.5 probe sample and (5,21,5) only by the 16.0 sample,
+    // so dropping either distance from the worker table breaks byte equality with the direct path.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = true;
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (const Int3 c : { Int3{ 5, 5, 5 }, Int3{ 6, 7, 5 }, Int3{ 5, 21, 5 } })
+        ASSERT_GE(p->place({ PartType::Cube, c, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap;
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in;
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionJobs, Random500ConvergesByteEqual) {
+    // (#3564) 500 random edits through the worker path converge to byte-equal meshes vs the old path.
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = false; // deterministic sky for both paths
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    std::mt19937 rng(6693);
+    struct Int3Less { bool operator()(const Int3& a, const Int3& b) const { return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z); } };
+    std::map<Int3, int, Int3Less> tracked; // cell -> part index, so a removal frees exactly that part
+    const double budgets[3] = { 0.0, 1.0, 12.0 }; // ms, cycled per edit
+    for (int step = 0; step < 500; ++step) {
+        const Int3 cell{ (int)(rng() % 32), (int)(rng() % 32), (int)(rng() % 32) };
+        if (tracked.count(cell) && (rng() % 2 == 0)) { // remove a tracked part
+            ASSERT_TRUE(p->remove(tracked[cell]));
+            tracked.erase(cell);
+        } else if (!tracked.count(cell)) { // place Cube / Block / Slope, never on an occupied cell
+            const PartType types[3] = { PartType::Cube, PartType::Block, PartType::Slope };
+            const int idx = p->place({ types[rng() % 3], cell, 0, 0 });
+            if (idx >= 0) tracked[cell] = idx;
+        }
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, budgets[step % 3]);
+        for (int extra = 0, extraDrains = (int)(rng() % 3); extra < extraDrains; ++extra) {
+            plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, budgets[(step + extra + 1) % 3]);
+            std::this_thread::yield(); // workers run below normal priority: let them run
+        }
+    }
+    for (int i = 0; i < 50; ++i) { // drain: no-budget calls until nothing is dirty
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+        std::this_thread::sleep_for(std::chrono::milliseconds(1)); // yield alone does not schedule lower-priority workers
+        bool clean = p->dirtySectionCount() == 0;
+        for (const auto& kv : tracked) clean = clean && !p->sectionDirtyAt(kv.first);
+        if (clean) break;
+    }
+    ASSERT_EQ(p->dirtySectionCount(), 0);
+    for (const auto& kv : tracked) EXPECT_FALSE(p->sectionDirtyAt(kv.first));
+    for (const Int3 key : p->testSectionKeys()) {
+        if (p->sectionCellCount(key) <= 0) continue;
+        Plot::SectionMeshCapture cap; // old path
+        p->testBuildSection(key, &cap);
+        SectionInput in; // new path
+        ASSERT_TRUE(p->testSectionSnapshot(key, nullptr, in)) << "key " << key.x << "," << key.y << "," << key.z;
+        SectionMeshOut out;
+        Section_Mesh(in, out);
+        EXPECT_EQ(out.pos, cap.pos) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.nrm, cap.nrm) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.col, cap.col) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.sky, cap.sky) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.glassRanges, cap.glassRanges) << "key " << key.x << "," << key.y << "," << key.z;
+    }
+    gSkyProbes = skyProbes;
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionJobs, DragEditEveryFrame60) {
+    // (#3564) A drag placing one cube per frame for 60 frames drains clean under a 12 ms budget.
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    Int3 last{ 0, 5, 5 };
+    for (int frame = 0; frame < 60; ++frame) {
+        const Int3 cell{ frame % 16, 5, 5 };
+        const int existing = p->partAt(cell);
+        if (existing >= 0) ASSERT_TRUE(p->remove(existing)); // revisiting a cell: clear it first
+        ASSERT_GE(p->place({ PartType::Cube, cell, 0, 0 }), 0);
+        last = cell;
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+    }
+    for (int i = 0; i < 2000 && (p->dirtySectionCount() != 0 || p->sectionDirtyAt(last)); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+        std::this_thread::sleep_for(std::chrono::milliseconds(1)); // yield alone does not schedule lower-priority workers
+    }
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 #endif

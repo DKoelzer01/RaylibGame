@@ -169,6 +169,7 @@ TEST(Transmute, ShippedTableLoads) {
 }
 
 TEST(Transmute, RefusesBadText) {
+    ASSERT_TRUE(Transmute_Load()) << "resources/data/transmute.txt";
     const char* bad[] = {
         "set circle 900\n",
         "set circle 400\nset circle 500\n",

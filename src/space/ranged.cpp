@@ -1,6 +1,8 @@
 // The player's ranged weapons (#1221): see ranged.h.
 #include "ranged.h"
 
+#include "creatures.h"
+#include "simclock.h"
 #include "animals.h"
 #include "audio.h"
 #include "playercues.h"
@@ -107,7 +109,7 @@ void Land(const ProjHit& h, Planetoid* body) {
     const ProjKindSpec& spec = Proj_Kind(h.kind);
     // (#3557) An expired shot lands too: what it carries drops at its rest (the expiry point, mid-flight) and falls.
     if (spec.recover.empty() || !body) return;
-    if (Proj_Breaks(h.id, h.kind, h.recoverBonus)) { Audio_Play(Sfx::Dig, 0.25f, 2.2f); return; }
+    if (Proj_Breaks(h.id, h.kind, h.recoverBonus)) { Audio_Play(Sfx::ShotBreak, 0.25f, 2.2f); return; }
     InvSlot s;
     s.id = spec.recover == "self" ? h.item : spec.recover;
     s.data = spec.recover == "self" ? h.itemData : std::string();
@@ -243,6 +245,9 @@ int Ranged_RemoteHits() { return gRemoteHits; }
 uint32_t Ranged_Spawn(const ProjSpawn& s) {
     Listen();
     const uint32_t id = Projectiles_Spawn(s);
+    if (const Launcher* l = Launcher_ForItem(s.launcher); l && (l->cls == LauncherClass::Firearm || l->cls == LauncherClass::Energy))
+        if (const Planetoid* pb = Planetoid::findNet(s.body); pb) // (#3690) s.body is a NetId; the menace loop compares Planetoid::id
+            Noise_Emit(pb->id, s.pos.toFloat(), NoiseTune::kShot, Animals_Clock(), kPlayerSource | s.owner); // (#3690) gunfire and energy fire scare the cave
     Animals_FxShot(id, s.body, s.pos, s.vel, s.kind, s.owner); // (a host's clients fly it too)
     return id;
 }

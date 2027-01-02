@@ -2,6 +2,7 @@
 
 #include "spellgraph.h"
 #include "spellhost.h"
+#include "textsafe.h"
 
 #include <algorithm>
 #include <cstring>
@@ -19,9 +20,16 @@ bool NameOk(const std::string& s) {
     for (unsigned char c : s) if (c < ' ' || c == 0x7F) return false;
     return true;
 }
-std::string Trim(const std::string& s) {
-    const size_t a = s.find_first_not_of(' '), b = s.find_last_not_of(' ');
-    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+// A joined client's name is untrusted: drop invisible/bidi characters and mask profanity
+// before it is saved or shown, then cap at 48 bytes on whole UTF-8 sequences only.
+std::string CleanName(const std::string& name) {
+    std::string s = TextSafe_FilterProfanity(TextSafe_Sanitize(name, TextKind::Name));
+    if (s.size() > 48) {
+        size_t cut = 48;
+        while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) --cut; // s[cut] is the first byte of the first character that does not fit
+        s.resize(cut);
+    }
+    return s;
 }
 auto Find(SpellLibrary& lib, const std::string& name) {
     return std::find_if(lib.entries.begin(), lib.entries.end(), [&](const SpellEntry& e) { return e.name == name; });
@@ -29,7 +37,7 @@ auto Find(SpellLibrary& lib, const std::string& name) {
 }
 
 std::string SpellLibrary_Put(SpellLibrary& lib, int cap, const std::string& name, const std::string& program, const std::string& author) {
-    const std::string n = Trim(name);
+    const std::string n = CleanName(name);
     if (!NameOk(n)) return "a spell needs a name of 1 to 48 characters";
     if (!NameOk(author)) return "no author";
     if (program.empty() || program.size() > kProgramMax || !SpellHost_EnsureTables()) return "this spell can't be kept";
@@ -46,7 +54,7 @@ std::string SpellLibrary_Put(SpellLibrary& lib, int cap, const std::string& name
 }
 
 std::string SpellLibrary_Remove(SpellLibrary& lib, const std::string& name) {
-    const auto it = Find(lib, Trim(name));
+    const auto it = Find(lib, CleanName(name));
     if (it == lib.entries.end()) return "no spell of that name";
     lib.entries.erase(it);
     ++lib.version;
@@ -79,6 +87,14 @@ void SpellLibrary_SetText(SpellLibrary& lib, const std::string& text) {
 }
 
 SpellLibrary& SpellLibrary_Personal(const std::string& uuid) { return Personal()[uuid]; }
+
+void SpellLibrary_ReplacePlayer(const std::string& oldUuid, const std::string& newUuid) {
+    if (oldUuid == newUuid) return;
+    const auto it = Personal().find(oldUuid); // find, not Personal(): a missing oldUuid must not create an entry
+    if (it == Personal().end() || (it->second.entries.empty() && it->second.version == 0)) return; // a never-written entry has nothing to move
+    Personal()[newUuid] = it->second; // the whole library, entries and version, overwriting any under newUuid
+    Personal().erase(it);
+}
 SpellLibrary& SpellLibrary_Team(int team) { return Team()[team]; }
 std::string SpellLibrary_TeamText(int team) { return SpellLibrary_Text(Team()[team]); }
 void SpellLibrary_SetTeamText(int team, const std::string& text) { SpellLibrary_SetText(Team()[team], text); }
@@ -142,12 +158,35 @@ TEST_F(SpellLibraryTest, LastWriteWinsAndTheCapHolds) {
     EXPECT_EQ(lib.version, 2u);
     EXPECT_EQ(SpellLibrary_Put(lib, 2, "two", starter, "ann"), "");
     EXPECT_EQ(SpellLibrary_Put(lib, 2, "three", starter, "ann"), "the list is full");
-    EXPECT_EQ(SpellLibrary_Put(lib, 2, "a\tb", starter, "ann"), "a spell needs a name of 1 to 48 characters");
+    SpellLibrary& tabbed = SpellLibrary_Personal("u-tab");
+    EXPECT_EQ(SpellLibrary_Put(tabbed, 2, "a\tb", starter, "ann"), "");
+    ASSERT_EQ(tabbed.entries.size(), 1u);
+    EXPECT_EQ(tabbed.entries[0].name, "a b"); // a tab is sanitized to a space
     EXPECT_EQ(SpellLibrary_Put(lib, 2, "two", "nonsense", "ann"), "this spell can't be read");
     EXPECT_EQ(SpellLibrary_Remove(lib, "none"), "no spell of that name");
     EXPECT_EQ(lib.version, 3u) << "a refusal changes nothing";
     EXPECT_EQ(SpellLibrary_Remove(lib, "two"), "");
     EXPECT_EQ(lib.version, 4u);
+}
+
+TEST_F(SpellLibraryTest, NamesAreSanitizedBeforeKeeping) {
+    SpellLibrary& lib = SpellLibrary_Personal("u");
+    ASSERT_EQ(SpellLibrary_Put(lib, 2, "b\xE2\x80\xAE" "urn", starter, "ann"), ""); // U+202E bidi override
+    ASSERT_EQ(lib.entries.size(), 1u);
+    EXPECT_EQ(lib.entries[0].name, "burn");
+    EXPECT_EQ(SpellLibrary_Remove(lib, "b\xE2\x80\x8B" "urn"), ""); // zero-width space
+    EXPECT_TRUE(lib.entries.empty());
+    ASSERT_EQ(SpellLibrary_Put(lib, 2, "fuck", starter, "ann"), "");
+    ASSERT_EQ(lib.entries.size(), 1u);
+    EXPECT_EQ(lib.entries[0].name, "****");
+    std::string many;
+    for (int i = 0; i < 30; ++i) many += "\xC3\xA9";
+    ASSERT_EQ(SpellLibrary_Put(lib, 2, many, starter, "ann"), "");
+    ASSERT_EQ(lib.entries.size(), 2u);
+    const std::string& stored = lib.entries[1].name;
+    EXPECT_LE(stored.size(), (size_t)24);
+    EXPECT_EQ(stored.size() % 2, 0u); // no partial byte: every stored é is a whole 2-byte sequence
+    EXPECT_TRUE(stored.size() >= 2 && (unsigned char)stored[stored.size() - 2] == 0xC3 && (unsigned char)stored.back() == 0xA9);
 }
 
 TEST_F(SpellLibraryTest, TextAndSaveRoundTrip) {
@@ -174,6 +213,21 @@ TEST_F(SpellLibraryTest, TextAndSaveRoundTrip) {
     ASSERT_EQ(fscanf(f, " %63s", tok), 1);
     EXPECT_STREQ(tok, "after") << "the block stops at its end line";
     fclose(f);
+}
+
+TEST_F(SpellLibraryTest, ReplacePlayerMovesTheLibrary) {
+    ASSERT_EQ(SpellLibrary_Put(SpellLibrary_Personal("old-uuid"), kSpellLibraryMax, "burn", starter, "ann"), "");
+    SpellLibrary_ReplacePlayer("old-uuid", "new-uuid");
+    const SpellLibrary& moved = SpellLibrary_Personal("new-uuid");
+    ASSERT_EQ(moved.entries.size(), 1u);
+    EXPECT_EQ(moved.entries[0].name, "burn");
+    EXPECT_EQ(moved.version, 1u);
+    EXPECT_TRUE(SpellLibrary_Personal("old-uuid").entries.empty());
+    SpellLibrary_ReplacePlayer("old-uuid", "new-uuid"); // absent old: no crash, library stays
+    ASSERT_EQ(SpellLibrary_Personal("new-uuid").entries.size(), 1u);
+    SpellLibrary_ReplacePlayer("new-uuid", "new-uuid"); // same: no change
+    ASSERT_EQ(SpellLibrary_Personal("new-uuid").entries.size(), 1u);
+    EXPECT_EQ(SpellLibrary_Personal("new-uuid").version, 1u);
 }
 
 TEST_F(SpellLibraryTest, AJoinersTeamSpellsMoveWithoutReplacing) {

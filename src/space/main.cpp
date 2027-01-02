@@ -8,17 +8,21 @@
 #include <raylib.h>
 #include <string>
 #include <vector>
+#include <deque>
 #include <random>
 #include <chrono>
 #include <algorithm>
 #include <thread>
 #include <filesystem>
 #include <array>
+#include <cmath>
+#include "shadercheck.h"
 #include "terrainarena.h"
 #include "caveislands.h"
 #include "underground.h"
 #include "envflag.h"
 #include "cliflags.h"
+#include "textsafe.h" // (#3105) --test-teams
 #include "conjurefield.h"
 #include "mainmenu.h"
 #include "world.h"
@@ -29,6 +33,7 @@
 #include "steam.h"
 #include "netproto.h"
 #include "netclient.h"
+#include "assemblywin.h"
 #include "gamerng.h"
 #include "headless.h"
 #include "voicewiring.h"
@@ -45,9 +50,11 @@
 #include "object.h"
 #include "utils/logger.h"
 #include "utils/cputhreads.h" // (#4089) CpuThreads(): the play loading budgets scale with the CPU cap
+#include "cpu_affinity.h" // (#3123) RAYLIBGAME_CPU_AFFINITY, applied first in main()
 #include "rlights.h"
 #include "raymath.h"
 #include "debugui.h"
+#include "presetknobs.h"
 #include "profiler.h"
 #include "mainbudget.h"
 #include "terraintool.h"
@@ -110,6 +117,8 @@
 #include "playerrecord.h"
 #include "commandline.h"
 #include "traderpanel.h"
+#include "settlerarrival.h" // (#3778) the arrival tick, prompt and E
+#include "settlerbody.h" // (#3778) Settler_SubmitArt
 #include "settlersched.h" // (#3776) Settlers_HostTick, SettlerSched_Reset
 #include "glyphui.h"
 #include "locate.h"
@@ -120,7 +129,11 @@
 #include "researchlabs.h"
 #include "events.h"
 #include "caravan.h"
+#include "trader.h" // (#5643) Trader_StockReset
+#include "trader_purse.h" // (#5643) TradePurse_Reset
+#include "trader_rel.h" // (#3212) TradeRel_Reset
 #include "settlements.h"
+#include "settlementfood.h" // (#3780) SettlementFood_Reset
 #include "machinemodels.h"
 #include "artsubmit.h"
 #include "beltmodels.h" // (#2053)
@@ -157,6 +170,8 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "questtree.h"
 #include "ring_test.h"
 #include "rocket.h"
+#include "rocktug.h"  // (#1279)
+#include "s0terrain.h" // (#5827) JoinRefusal
 #include "jobsystem.h"
 #include "rocket_test.h"
 #include "blueprint.h"
@@ -166,7 +181,10 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "skillplay.h"
 #include "gearbenchplay.h"
 #include "fluid.h"
+#include "s0spot.h"
+#include "s0world.h"
 #include "contraption.h"
+#include "rotationplot.h"
 #include "watersurface.h"
 #include "waterfield.h"
 #include "waterworks.h"
@@ -177,6 +195,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "remoteactions.h"
 #include "soundscape.h"
 #include "spacesounds.h"
+#include "uisounds.h"
 #include "watercaves.h"
 #include "machinesounds.h"
 #include "music.h"
@@ -192,12 +211,22 @@ static std::vector<AvatarState> gAvatars, gBenchAvatars;
 static NetClient gJoin;
 static std::string gHostedServer; // (#341) the game we host from the menu ("on port N"; "" none): shown in the player list
 // The player list (#341: hold J in game; on the pause screen too): everyone on the server from its roster, with their
-// suit colours; us marked, with our round trip.
-static void DrawPlayerList(const NetClient& c) {
+// suit colours; us marked, with our round trip. canMute (the pause screen, where there is a cursor): voice mute and volume
+// buttons on each other player (#3134).
+static void DrawPlayerList(const NetClient& c, bool canMute = false) {
     const float s = std::max(1.0f, GetScreenHeight() / 1080.0f);
-    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)(380 * s);
+    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)((canMute ? 590 : 380) * s);
     const int n = (int)c.roster.size();
-    const int h = pad * 2 + rowH * (n + 1);
+    std::vector<BlockEntry> offline; // (#3134) copies: Block/Unblock mutate settings.mpBlocked, so pointers into it would dangle
+    if (canMute) {
+        for (const BlockEntry& e : settings.mpBlocked) {
+            if (e.kind != 0) continue; // kind 1 (Steam) is not shown here
+            bool online = false;
+            for (const auto& [session, pid] : c.rosterPublicIds) if (pid == e.id) online = true;
+            if (!online) offline.push_back(e);
+        }
+    }
+    const int h = pad * 2 + rowH * (n + 1) + (canMute && !offline.empty() ? rowH * (1 + (int)offline.size()) : 0);
     const int x = GetScreenWidth() - w - (int)(24 * s), y = (int)(90 * s);
     DrawRectangleRounded({ (float)x, (float)y, (float)w, (float)h }, 0.06f, 6, Color{ 14, 20, 30, 215 });
     const std::string title = gHostedServer.empty() ? TextFormat("Players (%d)", n) : TextFormat("Players (%d) - you host %s", n, gHostedServer.c_str());
@@ -210,8 +239,54 @@ static void DrawPlayerList(const NetClient& c) {
         const Color col = suit ? Color{ (unsigned char)(suit >> 16), (unsigned char)(suit >> 8), (unsigned char)suit, 255 } : Color{ 150, 154, 160, 255 };
         DrawRectangleRounded({ (float)(x + pad), (float)(ry + rowH * 0.2f), rowH * 0.6f, rowH * 0.6f }, 0.25f, 4, col);
         DrawText(name.c_str(), x + pad + (int)(rowH * 0.9f), ry + (rowH - fs) / 2, fs, RAYWHITE);
-        const char* right = session == c.welcome.session ? (c.rttMs >= 0.0 ? TextFormat("you, %.0f ms", c.rttMs) : "you") : TextFormat("session %u", session);
-        DrawText(right, x + w - pad - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, Fade(RAYWHITE, 0.65f));
+        const bool us = session == c.welcome.session, muted = !us && VoiceWiring_Muted(session), talking = !us && VoiceWiring_Speaking(session);
+        const char* right = us ? (c.rttMs >= 0.0 ? TextFormat("you, %.0f ms", c.rttMs) : "you")
+                               : talking ? "talking" : muted && !canMute ? "muted" : TextFormat("session %u", session);
+        int rx = x + w - pad;
+        if (canMute && !us) {
+            const Rectangle b = { (float)rx - 96 * s, ry + rowH * 0.08f, 96 * s, rowH * 0.84f };
+            const bool hover = CheckCollisionPointRec(GetMousePosition(), b);
+            DrawRectangleRounded(b, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(hover ? 255 : 160) });
+            const char* label = muted ? "Unmute" : "Mute";
+            DrawText(label, (int)(b.x + (b.width - MeasureText(label, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_SetMuted(session, !muted);
+            const Rectangle v = { b.x - 74 * s, b.y, 68 * s, b.height }; // their volume, click to cycle
+            const bool over = CheckCollisionPointRec(GetMousePosition(), v);
+            DrawRectangleRounded(v, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(over ? 255 : 160) });
+            const char* percent = TextFormat("%d%%", VoiceWiring_Volume(session));
+            DrawText(percent, (int)(v.x + (v.width - MeasureText(percent, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_CycleVolume(session);
+            if (auto pid = c.rosterPublicIds.find(session); pid != c.rosterPublicIds.end() && !pid->second.empty()) {
+                const Rectangle bk = { v.x - 106 * s, v.y, 96 * s, v.height };
+                const bool overBk = CheckCollisionPointRec(GetMousePosition(), bk);
+                DrawRectangleRounded(bk, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(overBk ? 255 : 160) });
+                const char* blabel = BlockList_IsBlocked(settings, 0, pid->second) ? "Unblock" : "Block";
+                DrawText(blabel, (int)(bk.x + (bk.width - MeasureText(blabel, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+                if (overBk && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                    if (BlockList_IsBlocked(settings, 0, pid->second)) { BlockList_Unblock(settings, 0, pid->second); VoiceWiring_SetBlocked(session, false); }
+                    else { BlockList_Block(settings, 0, pid->second, name); VoiceWiring_SetBlocked(session, true); }
+                    Settings_Save();
+                }
+                rx = (int)(bk.x - 10 * s);
+            } else {
+                rx = (int)(v.x - 10 * s);
+            }
+        }
+        DrawText(right, rx - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, talking ? GREEN : Fade(RAYWHITE, 0.65f));
+    }
+    if (canMute && !offline.empty()) {
+        int ry = y + pad + rowH * i++;
+        DrawText("Blocked", x + pad, ry + (rowH - fs) / 2, fs, Color{ 150, 205, 255, 255 });
+        for (const BlockEntry& e : offline) {
+            ry = y + pad + rowH * i++;
+            const std::string shown = !e.lastName.empty() ? e.lastName : e.id.substr(0, 8);
+            DrawText(shown.c_str(), x + pad + (int)(rowH * 0.9f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            const Rectangle ub = { (float)(x + w - pad) - 96 * s, ry + rowH * 0.08f, 96 * s, rowH * 0.84f };
+            const bool over = CheckCollisionPointRec(GetMousePosition(), ub);
+            DrawRectangleRounded(ub, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(over ? 255 : 160) });
+            DrawText("Unblock", (int)(ub.x + (ub.width - MeasureText("Unblock", fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { BlockList_Unblock(settings, 0, e.id); Settings_Save(); break; } // the unblock mutated settings.mpBlocked; stop iterating this frame
+        }
     }
 }
 static bool gJoinSynced = false;
@@ -380,6 +455,19 @@ static bool SpawnDirOverride(Vector3& d) {
 
 static constexpr const char* kJoinCancelled = "cancelled"; // (#2249) joinServer's answer when the player stopped the join
 static bool gInFrame = false; // between the main loop's BeginDrawing and EndDrawing (#362: gWorldGenWait must not nest a frame)
+static bool WaitLoop_NothingShownHere() {
+#if RAYLIBGAME_HEADLESS_PLATFORM
+    return WaitLoop_NothingShown(true, gHeadless, gNoRender);
+#else
+    return WaitLoop_NothingShown(false, gHeadless, gNoRender);
+#endif
+}
+static bool gWaitLoopNothingShownLogged = false;
+static void WaitLoop_LogNothingShown(const char* loop) {
+    if (gWaitLoopNothingShownLogged) return;
+    gWaitLoopNothingShownLogged = true;
+    printf("wait loop: %s nothing-shown=%s\n", loop, WaitLoop_NothingShownHere() ? "yes" : "no");
+}
 // --perf-log (#387): once a second, the frames per screen state (menu, newworld, bake, loading, play, paused): count,
 // average and worst frame, to stdout and log.txt. Called once per drawn frame.
 static bool gFpsLog = false;
@@ -439,13 +527,23 @@ static Vector3 LandDirAt(Planetoid& body, Vector3 from, float dist) {
     return firstDir;
 }
 
+// (#3778) Whether a Use press on foot would reach a survivor looked at: a cockpit or a usable part aimed at comes first.
+static bool SurvivorUseOpen() {
+    return !survival.dead && !Rocket_Boarded() && !ship.piloted && !GameUI_InventoryOpen() && !Rocket_AimingCockpit()
+        && !BuildTool_AimingUsable() && !BuildTool_AimingController();
+}
+static DVec3 ViewEye(const Scene& world) { return world.renderOrigin + DVec3(world.camera.position); }
+static Vector3 ViewDir(const Scene& world) { return Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)); }
+
 // A new game on the world as generated: the player at the start, a
 // clearing (no tree on the spot), the starting kit. `reset` also clears what a previous game left behind
 // (inventory, quest tier, survival state).
 // dawn (#259): a new world starts just before sunrise at the spawn (not for benches: they keep their fixed start).
 static void StartNewWorld(Scene& world, bool reset, bool dawn) {
+    Packs_AttachLocal(inventory); // (#5638) the host/single-player inventory reads the world's pack table
     if (reset) {
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) never carried into another world; the record brings its own
         QuestBook_Reset();
         survival = SurvivalState{};
         player.velocity = { 0, 0, 0 };
@@ -462,13 +560,19 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         DungeonTraps_Reset();
         CaveGas_Reset();
         Combat_Reset();
+        Packs_Host() = PackTable{}; // (#5638)
         DamageNumbers_Reset(); // (#3388)
         Blueprint_ResetGhosts(); // (#1018)
         Claims_Reset(); // (#343)
         Events_Reset();
         Caravan_Reset(); // #3781 caravan visits
+        TradeRel_Reset(); // (#3212)
+        TradePurse_Reset(); // (#5643)
+        Trader_StockReset(); // (#5643)
         Settlements_Reset(); // (#3189)
+        SettlementFood_Reset(); // (#3780)
         SettlerSched_Reset(); // (#3776)
+        Arrival_Reset(); // (#3778)
         Particles_Clear();
         SpellFx_Clear(); // (#2703) its lights hold their body
         SpellHost_Reset(); // (#2596) decks and spells in flight belong to the old world
@@ -608,17 +712,76 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
 
 int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): --structure-plans / --plan-check, no window
 
+// (#5913) resources/compute/fma_probe.comp against IEEE results, bit for bit (--test-terrain-gpu). Prints counts only:
+// the density compare below is the gate.
+static void fmaProbeGpu() {
+    ComputeProgram prog;
+    if (!prog.load("resources/compute/fma_probe.comp")) { printf("bench: fma probe: no shader\n"); return; }
+    constexpr int N = 1 << 14, R = 8;
+    std::vector<float> in(N * 4);
+    std::mt19937 rng(5913);
+    std::uniform_real_distribution<float> u(1.0f, 2.0f);
+    const auto rnd = [&]() { const float m = u(rng); return std::ldexp((rng() & 1) ? -m : m, (int)(rng() % 25) - 12); };
+    const float divisors[] = { 0.006f, 64.0f, 24.0f, 55.0f, 1000.0f, 3.0f, 0.75f, 4.0f };
+    for (int k = 0; k < N; ++k) {
+        float a = rnd(), b = (k % 4 == 1) ? divisors[(k / 4) % 8] : rnd();
+        float c = -(a * b) + std::ldexp(u(rng), -20) * (a * b);
+        if (k % 64 == 2) a = std::nextafterf(64.0f, 65.0f) * std::ldexp(1.0f, 2 * ((k / 64) % 8 - 4)); // (#1022) roots near a midpoint
+        if (k % 64 == 3) { a = std::ldexp(u(rng), -70); b = std::ldexp(u(rng), -70); c = 0.0f; }       // subnormal product
+        if (k % 64 == 4) a = 0.0f;
+        in[k * 4] = a; in[k * 4 + 1] = b; in[k * 4 + 2] = c; in[k * 4 + 3] = 0.0f;
+    }
+    ComputeBuffer bin, bout;
+    bin.create(N * 16, in.data(), false);
+    bout.create(N * R * 4, nullptr, true);
+    prog.use();
+    prog.setUint("count", (unsigned)N);
+    bin.bind(0); bout.bind(1);
+    prog.dispatch((N + 63) / 64);
+    std::vector<float> g(N * R);
+    bout.download(g.data(), N * R * 4);
+    const auto same = [](float x, float y) { return std::memcmp(&x, &y, 4) == 0; };
+    int fmaBad = 0, fmaTwice = 0, splitBad = 0, divBad = 0, sqrtBad = 0, fused = 0, sumOther = 0, subFlushed = 0, subN = 0, rawDiv = 0, rawSqrt = 0;
+    for (int k = 0; k < N; ++k) {
+        const float a = in[k * 4], b = in[k * 4 + 1], c = in[k * 4 + 2];
+        const float* r = &g[(size_t)k * R];
+        const float q = r[0]; // the GPU's own quotient: the remainder of it is what xdiv needs
+        rawDiv += !same(q, a / b);
+        const float exact = std::fma(-q, b, a);
+        volatile float qb = -q * b;
+        const float twice = qb + a;
+        if (!same(r[1], exact) && !(r[1] == 0.0f && exact == 0.0f)) { ++fmaBad; fmaTwice += same(r[1], twice); }
+        splitBad += !same(r[2], exact) && !(r[2] == 0.0f && exact == 0.0f);
+        divBad += !same(r[3], a / b);
+        sqrtBad += !same(r[4], std::sqrt(std::fabs(a)));
+        volatile float ab = a * b;
+        const float two = ab + c, one = std::fma(a, b, c);
+        const bool subnormal = ab != 0.0f && std::fabs(ab) < 1.17549435e-38f;
+        if (subnormal) { ++subN; subFlushed += r[6] == 0.0f; }
+        else if (!same(r[5], two)) { if (same(r[5], one)) ++fused; else ++sumOther; }
+        rawSqrt += !same(r[7], std::sqrt(std::fabs(a)));
+    }
+    printf("bench: fma probe: %d inputs; fma(-q,b,a) differs %d (of them equal to mul-then-add %d); split remainder differs %d; "
+           "xdiv differs %d (raw a/b %d); xsqrt differs %d (raw sqrt %d); precise a*b+c fused %d, other %d; subnormal products flushed %d of %d\n",
+           N, fmaBad, fmaTwice, splitBad, divBad, rawDiv, sqrtBad, rawSqrt, fused, sumOther, subFlushed, subN);
+    bin.destroy(); bout.destroy(); prog.unload();
+}
+
 int main(int argc, char** argv)
 {
+    if (!CpuAffinity_ApplyFromEnv()) return 1; // (#3123) pin before any thread pool starts
     if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
+    s0world::SetMaker(s0world::PlanetMaker()); // (#4176) S0's ground is the planet; used only when s0world::Enabled()
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
     // still shows every result line it reached (#556: the last lines were lost and a finished test looked hung).
     // (Line buffering is full buffering in the Windows CRT.)
     for (int i = 1; i < argc; ++i)
         if (!strncmp(argv[i], "--bench", 7) || !strncmp(argv[i], "--test-", 7) || !strncmp(argv[i], "--shot-", 7) || !strcmp(argv[i], "--host") || !strcmp(argv[i], "--server") || !strcmp(argv[i], "--join")) { // (servers and clients too: their logs are read live, #348)
             setvbuf(stdout, nullptr, _IONBF, 0); break; }
+    for (int i = 1; i < argc; ++i) // (#5690) screenshot runs mesh every dirty plot section in the frame, as before the budget
+        if (!strncmp(argv[i], "--test-", 7) || !strncmp(argv[i], "--shot-", 7)) gPlotMeshBudgetMs = kPlotMeshNoBudget;
     Log_Open("log.txt");
     Log_SetThreadName("main");
     Log_SetBuild(kGameVersion); // (#1526) in every crash entry (and logged with the pid); minidumps go to saves/logs
@@ -658,6 +821,14 @@ int main(int argc, char** argv)
             dir = dir.substr(0, cut + 1);
         }
     }
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--check-shaders") {
+            SetConfigFlags(FLAG_WINDOW_HIDDEN);
+            InitWindow(320, 180, "check-shaders");
+            const int rc = ShaderCheck_Run();
+            CloseWindow();
+            return rc;
+        }
     // --seed-survey COUNT FIRSTSEED OUTDIR [THREADS] [SUBSET] (#532): how alike different seeds' start planets are. No window.
     if (argc >= 5 && std::string(argv[1]) == "--seed-survey") return SeedSurvey_Run(argc, argv);
     if (argc >= 2 && std::string(argv[1]) == "--test-netproto") return NetProto_Test() ? 0 : 1; // the wire protocol (#320): no window, no world
@@ -707,7 +878,7 @@ int main(int argc, char** argv)
     double standCamMax = 0.0; float standFwdMax = 0.0f, standUpMax = 0.0f, standTexelSlide = 0.0f; int standFrames = 0, standJitterFrames = 0;
     int benchMineStrokes = 0;     // --test-mine N: dig N strokes at the feet, craft, build (after any walk test)
     bool mineStarted = false, mineStoppedEarly = false;
-    int minePhase = 0, minedStrokes = 0, mineCrafted = 0;
+    int minePhase = 0, minedStrokes = 0, mineCrafted = 0, mineRequested = 0;
     bool benchWaterStats = false; // --water-stats: how much the water shaping raises/cuts the ground (#251)
     float probeWaterLat = 0.0f, probeWaterLon = 0.0f, probeWaterR = 0.0f; // --probe-water LAT LON R (#903): generated water standing above its ground
     bool benchPreloadSpawn = false; double preloadT0 = -1.0; // --preload-spawn: time the spawn preload ring (#294)
@@ -751,6 +922,7 @@ int main(int argc, char** argv)
     std::string joinPassword;      // --join-password P (#341)
     uint32_t joinSuit = 0;         // --suit RRGGBB (#341): the suit colour others see
     bool hostedHere = false;       // (#341) the menu's Host started a server process this game joined: stopped when we leave
+    bool benchContraption = false; // --test-contraption (#5967): piston and bearing drives over a host and a client (tools/test_contraption_2proc.sh)
     bool benchJoin = false;        // --test-join (with --join): the client side of the two-process test (tools/test_join.sh)
     int benchJoinPhase = 0;
     int swarmBots = 0; double swarmSoak = 60.0; // --bots N [--soak S] with --join (#348): N walking bots from this process, S seconds
@@ -955,6 +1127,7 @@ int main(int argc, char** argv)
     bool progressionEv = false;    // --test-progression ev: M24 gate (tiers 9-10 from a moon and ring haul)
     int progPhase = 0;
     double progStart = 0.0;
+    double progWaitStart = -1.0, progWaitLog = 0.0; // (#5374) idle-wait diagnostics for --test-progression
     int factPhase = 0, factSamples = 0;
     uint32_t factPlot = 0;
     double factStart = 0.0, factSum = 0.0, factMax = 0.0;
@@ -1029,19 +1202,22 @@ int main(int argc, char** argv)
     float benchTurn = 0.0f; // --bench-turn DEG_PER_S (#134): the camera yaws on the spot through the timed run (Hi-Z pop checks)
     bool benchCamGiven = false;   // --cam given: use the offset (otherwise a planet bench looks along the surface from 40 m up, #291)
     if (const char* e = getenv("RAYLIBGAME_EROSION"); e && e[0]) gErosionPrototype = e[0] != '0'; // on by default (#362, user 2026-11-15); 0: the noise terrain (A/B)
-    if (const char* e3 = getenv("RAYLIBGAME_3D")) gTerrain3D = e3[0] == '1'; else if (gErosionPrototype) gTerrain3D = false; // no 3D band in erosion tests (RAYLIBGAME_3D=0 for baselines)
+    if (const char* e3 = getenv("RAYLIBGAME_3D")) gTerrain3D = e3[0] == '1'; else gTerrain3D = !gErosionPrototype; // no 3D band with erosion (the default); RAYLIBGAME_EROSION=0 keeps it
     if (const char* g = getenv("RAYLIBGAME_GULLIES")) gGullies = g[0] == '1';
     if (const char* g = getenv("RAYLIBGAME_CLIFF_FACES")) gCliffFaces = g[0] == '1'; // #588 A/B
+    gCliffField = EnvFlag("RAYLIBGAME_CLIFF_FIELD"); // (#3678) off by default
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_BEDS")) gStrataBeds = g[0] == '1'; // #2064 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_DEEP")) gStrataDeep = g[0] == '1'; // #2517 A/B (underground rock field)
+    if (const char* g = getenv("RAYLIBGAME_ROCKSEQ")) gStrataSeq = g[0] == '1'; // #3678 rock sequences, off by default
     if (const char* g = getenv("RAYLIBGAME_STRATA_CLIMATE")) gStrataClimate = g[0] == '1'; // #1990 step 4 A/B
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
     std::string steamErr; Steam_Init(steamErr); // (#323) silent failure: without Steam the game runs as before
-    // (#5170) RAYLIBGAME_SETTINGS=min, before the flags below so --lod, --preload and the like still win in benches and
+    // (#5170) RAYLIBGAME_SETTINGS=min or low (#4888), before the flags below so --lod, --preload and the like still win in benches and
     // scenarios, which never reach Settings_Load; a player's run applies it again over settings.txt.
-    if (Settings_MinPreset()) Settings_ApplyGraphics();
+    Settings_ApplyEnvPreset();
+    PresetKnobs_ApplyEnv(); // (#4888) before the flags: --tree-dist and --grass-dist win
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)
         if (std::string(argv[i]) == "--bench") benchSeconds = (i + 1 < argc) ? atof(argv[i + 1]) : 10.0;
@@ -1095,6 +1271,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "+connect_lobby" && i + 1 < argc) steamLobbyId = Steam_ParseConnectLobbyArg(argv[i + 1]); // (#323)
         if (std::string(argv[i]) == "--join-password" && i + 1 < argc) joinPassword = argv[i + 1]; // (#341)
         if (std::string(argv[i]) == "--suit" && i + 1 < argc) joinSuit = (uint32_t)strtoul(argv[i + 1], nullptr, 16) & 0xFFFFFFu;
+        if (std::string(argv[i]) == "--test-contraption") benchContraption = true;
         if (std::string(argv[i]) == "--test-join") benchJoin = true;
         if (std::string(argv[i]) == "--bots" && i + 1 < argc) swarmBots = std::max(1, atoi(argv[i + 1]));
         if (std::string(argv[i]) == "--soak" && i + 1 < argc) swarmSoak = std::max(1.0, atof(argv[i + 1]));
@@ -1344,8 +1521,8 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--occlusion-estimate") occlusionEstimate = true;
         if (std::string(argv[i]) == "--occ-view" && i + 1 < argc) occView = std::string(argv[i + 1]) == "cave" ? 1 : 2;
         if (std::string(argv[i]) == "--no-foliage") foliageEnabled = false;
-        if (std::string(argv[i]) == "--grass-dist" && i + 1 < argc) kGrassDrawDistance = (float)atof(argv[i + 1]);
-        if (std::string(argv[i]) == "--tree-dist" && i + 1 < argc) kTreeDrawDistance = (float)atof(argv[i + 1]);
+        if (std::string(argv[i]) == "--grass-dist" && i + 1 < argc) { kGrassDrawDistance = (float)atof(argv[i + 1]); kGrassDistFromFlag = true; }
+        if (std::string(argv[i]) == "--tree-dist" && i + 1 < argc) { kTreeDrawDistance = (float)atof(argv[i + 1]); kTreeDistFromFlag = true; }
         if (std::string(argv[i]) == "--sun" && i + 3 < argc) { sunOverride = true; sunArg = Vector3Normalize({ (float)atof(argv[i + 1]), (float)atof(argv[i + 2]), (float)atof(argv[i + 3]) }); }
         if (std::string(argv[i]) == "--day") benchDay = true;
         if (std::string(argv[i]) == "--sun-elev" && i + 1 < argc) benchSunElev = (float)atof(argv[i + 1]);
@@ -1549,6 +1726,7 @@ int main(int argc, char** argv)
         return 0;
     }
     const bool bench = benchSeconds > 0.0;
+    const bool warmsFingerprint = serverMode || (!hostSave.empty() && !bench); // (#2735, #2824)
     benchMode = bench;
     if (bench) SetWorldSavePath(gSandboxWorld ? "saves/sandbox.sav" : BenchSavePath(worldGen.seed).c_str()); // tests save and load; keep the player's F5 save out of it (#662: the sandbox its own)
     Scenario_Setup(); // (#870) a scenario saves to its run's scratch dir
@@ -1566,7 +1744,9 @@ int main(int argc, char** argv)
         if (v > 0.0f) SceneTarget_ForceRenderScale(v > 1.0f ? v / 100.0f : v);
     }
     if (!bench) { Settings_Load(); if (settings.terrainDetail == 0) msaa = false; } // #302 (user 2026-11-15): Low runs without MSAA (VRAM); benches use --no-msaa
+    if (!bench) Llm_WarmUp(); // (#3123) second call: the one above Settings_Load (line 745) ran before settings existed, so a stored llm 1 was invisible; a gated-off first call sets nothing, a started warm-up is a no-op
     if (!bench && !joinNameGiven && !settings.mpName.empty()) joinName = settings.mpName; // (#2262) (it named the cache and the record "player")
+    joinName = Settings_LocalNameOrDefault(joinName); // (#3105) --name and the settings fallback, before the cache path
     if (!bench && !gLogLevelFromArgs && !settings.logLevel.empty()) {
         LogLevel l;
         if (Log_ParseLevel(settings.logLevel.c_str(), l)) { Log_SetLevel(l); LOG_INFO("Log", "log level %s (settings.txt)", Log_LevelName(l)); }
@@ -1649,12 +1829,33 @@ int main(int argc, char** argv)
     // progress, so the window stays responsive. From inside a frame (the debug menu's Regenerate) just wait.
     gBeforeSaveWorld = [] { Events_FinishLandings(); BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation; (#2732) and every meteor still landing
     gWorldGenWait = [bench](float progress, const char* what) {
-        if (gJoin.conn) NetClient_Update(gJoin); // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
-        if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); return; }
+        static SlowLoopStats slowStats; static double slowPrevEnd = 0.0; static std::string slowLastWhat; static float slowLastProgress = 0.0f; static bool slowSummaryPrinted = false;
+        static int slowFramesDrawn = 0; static double slowLongest = 0.0;
+        WaitLoop_LogNothingShown("world generation");
+        const double slowEntry = GetTime();
+        if (!slowLastWhat.empty() && (std::string(what) != slowLastWhat || progress < slowLastProgress)) { // a new wait supersedes the previous one: its summary, then fresh stats
+            if (!slowSummaryPrinted && gNetRole == NetRole::Client) printf("slow loop: world generation ended: %s; frames drawn %d, longest %.2f s\n", SlowLoop_Summary(slowStats).c_str(), slowFramesDrawn, slowLongest);
+            slowStats = SlowLoopStats{}; slowSummaryPrinted = false; slowFramesDrawn = 0; slowLongest = 0.0;
+        }
+        slowLastWhat = what; slowLastProgress = progress;
+        const double slowT0 = slowPrevEnd > 0.0 ? slowPrevEnd : slowEntry; // from the previous callback's end, so a stall between callbacks is seen
+        double slowNet = 0.0, slowDrawStart = 0.0;
+        auto slowReport = [&](double drawCmd, double endDrawing) { const double total = GetTime() - slowT0; if (gNetRole == NetRole::Client && SlowLoop_IsSlow(total)) printf("%s\n", SlowLoop_Line("world generation", total, slowNet, 0.0, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); if (gNetRole == NetRole::Client) slowStats.Add(total); slowPrevEnd = GetTime(); };
+        if (gJoin.conn) { const double n0 = GetTime(); NetClient_Update(gJoin); slowNet += GetTime() - n0; } // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
+        if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); slowReport(0.0, 0.0); return; }
         static bool wasBaking = false; const bool baking = LoadCancel_OffersBake(what); if (baking && !wasBaking) LoadCancel_Reset(); wasBaking = baking;
+        // (#4058) No-draw test modes only (gHeadless / gNoRender): drawing a loading frame costs far
+        // more than the loading work it reports, so draw at most 10/s. A skipped call sleeps 5 ms
+        // first: the caller polls gWorldGenWait with no sleep of its own and this return also skips
+        // FramePacer_Wait, so without it the main thread would spin. Normal runs draw every call.
+        static const bool slowDraw = WaitLoop_NothingShownHere();
+        static double lastDraw = 0.0;
+        if (slowDraw && GetTime() - lastDraw < 0.1) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); slowReport(0.0, 0.0); return; }
+        lastDraw = GetTime();
         FpsLog_Frame("bake");
         static double lastPrint = -10.0;
         if (bench && GetTime() - lastPrint > 5.0) { lastPrint = GetTime(); printf("bench: world generation: %s %.0f%%\n", what, progress * 100.0f); }
+        slowDrawStart = GetTime();
         BeginDrawing();
         ClearBackground(BLACK);
         Slideshow_Draw(0.5f); // (#1070) the screenshots behind every loading screen, as the world's loading bar has them (#386)
@@ -1667,7 +1868,10 @@ int main(int argc, char** argv)
         ShaderProgress_Draw(); // (#2240)
         if (LoadCancel_OffersBake(what) && LoadCancel_Frame(LoadCancelKind::Load)) PlanetErosion_RequestAbort(); // (#2279) Cancel on the first bake: the bake stops at its next progress point
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
-        EndDrawing(); FramePacer_Wait(); // (#1583) the cap raylib held before
+        const double drawCmd = GetTime() - slowDrawStart; const double endT0 = GetTime(); EndDrawing(); const double endDrawing = GetTime() - endT0; FramePacer_Wait(); // (#1583) the cap raylib held before
+        FrameFence_EndFrame(); ++slowFramesDrawn; slowLongest = std::max(slowLongest, GetTime() - slowT0);
+        slowReport(drawCmd, endDrawing);
+        if (progress >= 1.0f && gNetRole == NetRole::Client) { printf("slow loop: world generation ended: %s; frames drawn %d, longest %.2f s\n", SlowLoop_Summary(slowStats).c_str(), slowFramesDrawn, slowLongest); slowSummaryPrinted = true; }
     };
     if (!IsWindowReady()) {
         // raylib is built for an OpenGL 4.3 core context (compute shaders, multi-draw indirect, SSBOs): without
@@ -1699,11 +1903,11 @@ int main(int argc, char** argv)
     itemDB.loadExtra("resources/data/machine_tier_recipes.txt"); // (#1427 L7b) and their recipes, one per tier
     if (Magic_Enabled()) itemDB.loadExtra("resources/data/magic_items.txt"); // (#1250) magic's items load with magic on (the default, #3792); RAYLIBGAME_MAGIC=0 leaves them out
     Research_Load(); // (#1030) the research nodes (validated: problems are printed)
+    if (Magic_Enabled()) Tome_Load(); // (#1251) aspects and tome pages (validated against the research nodes), before Ritual_Load: essence reagents validate against Aspects_Find
+    if (Magic_Enabled()) Ritual_Load(); // (#1259) the circle rituals (rituals.txt), before milestone validation checks rite ids
     ResearchGate_LoadMilestones(); // (#1271) the tier milestones (tiers.txt); the gate stays off until the ladder's step L6
     ResearchGate_InstallTierGate(); // (#1271 L6b-2)
     ResearchGate_InstallDisassembly(); // (#1427 L7c)
-    if (Magic_Enabled()) Tome_Load(); // (#1251) aspects and tome pages (validated against the research nodes)
-    if (Magic_Enabled()) Ritual_Load(); // (#1259) the circle rituals (rituals.txt)
     if (Magic_Enabled()) Alchemy_Install(); // (#1254) essences, phials and potions as items, the distillery and cauldron recipes (before the factory loads its tables)
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--test-team-quests") { CloseWindow(); return TeamQuests_SelfTest() ? 0 : 1; } // (#338) no world needed
     Fluid::LoadKinds("resources/data/fluids.txt"); // water, crude oil, ... (fluid.h)
@@ -1764,6 +1968,10 @@ int main(int argc, char** argv)
         if (gNetClient || logItem.empty()) return; // a server's client: the server drops it (its pile reaches us like any drop)
         Combat_DropFor(body.name, DVec3(root), InvSlot{ logItem, 100 }, std::string());
     };
+    gContraptionFelled = [](const Planetoid& body, const Plant& p) { // (#6060) a saw head's tree: what chopping it gives, in a pile at the stump
+        for (const auto& [item, n] : TerrainTool_PlantDrops(body, p).items)
+            Combat_DropFor(body.name, DVec3(p.base), InvSlot{ item, n * 100 }, std::string());
+    };
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); ConjuredField_Clear(); }); // (#2062) a burning flare stays in its world; (#2789) a field's timer too
@@ -1796,6 +2004,7 @@ int main(int argc, char** argv)
     GameSave_SetNewPlayerHook([&world] {
         Planetoid* start = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) never carried into another world; the record brings its own
         survival = SurvivalState{};
         player.velocity = { 0, 0, 0 };
         player.flyMode = false;
@@ -1829,9 +2038,11 @@ int main(int argc, char** argv)
         generateWorld(world);
         if (!world.objects.empty()) world.camera.target = world.objects[0]->position;
     }
+    bool loadedAtStart = false; // --load read the save: that world is not a new one
     if (loadSaveAtStart) { // the player's save, read-only; later bench saves still go to bench.sav
         SetWorldSavePath("saves/world.sav");
-        if (!LoadWorldSave(world)) {
+        loadedAtStart = LoadWorldSave(world);
+        if (!loadedAtStart) {
             // (#652) nothing to load: a bench stops here with a clear failure (it went on with no world and crashed); a
             // game started with --load begins a new world instead
             if (bench) { printf("bench: --load: could not load saves/world.sav (missing or unreadable) -> FAIL\n"); CloseWindow(); return 1; }
@@ -1870,29 +2081,57 @@ int main(int argc, char** argv)
     // clock (#339) and draws the others (gNetClient). It never writes the single-player save: anything saved goes to
     // saves/mp_cache/client_<name>.sav (#1110). Returns "" when joined, else why not (the client is back offline).
     auto joinServer = [&](const std::string& addr, const std::string& name, const std::string& password, uint32_t suit, double retrySeconds, const std::string& waiting) -> std::string {
+        Packs_Detach(inventory); // (#5638) a joined client has no local pack table, even after a local world
         std::string err;
         if (!Net_Init(err)) return "no network transport (" + err + ")";
         gNetRole = NetRole::Client;
-        joinAddr = addr; joinName = name;
+        const std::string cleanName = Settings_LocalNameOrDefault(name); // (#3105) before the wire and the client_<name>.sav path
+        joinAddr = addr; joinName = cleanName;
         const double t0 = GetTime();
         bool cancelled = false; // (#2249) the Cancel button or Esc, confirmed
         LoadCancel_Reset();
+        double startingSince = -1.0; // (#2824) the server's first "starting" answer: then every 3 s for up to 2 min
+        double waitDrawCmd = 0.0, waitEndDraw = 0.0; // the wait frame's draw split, set by waitFrame for the slow-loop line
+        int waitFramesDrawn = 0; double waitLongest = 0.0;
+        auto waitFrame = [&]() { // one frame of the wait; Cancel sets `cancelled`
+            WaitLoop_LogNothingShown("connect");
+            static double lastDraw = 0.0;
+            if (WaitLoop_NothingShownHere() && GetTime() - lastDraw < 0.1) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); return; }
+            lastDraw = GetTime();
+            const double drawT0 = GetTime();
+            BeginDrawing(); ClearBackground(BLACK);
+            Slideshow_Draw(0.5f); // (#1070) the screenshots behind the join too
+            DrawText(startingSince >= 0.0 ? "Server is starting, trying again..." : waiting.c_str(), 40, 40, 30, RAYWHITE);
+            if (retrySeconds > 0.0 || startingSince >= 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
+            ShaderProgress_Draw(); // (#2240)
+            if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
+            waitDrawCmd = GetTime() - drawT0; const double endT0 = GetTime(); EndDrawing(); waitEndDraw = GetTime() - endT0; FramePacer_Wait(); FrameFence_EndFrame(); ++waitFramesDrawn;
+        };
         for (;;) {
             gJoin = NetClient{};
             gJoin.syncHold = true; // (#776) the world's edits wait until we have generated the world they go into
+            gJoin.scene = &world;  // (#3839) lifted contraption bodies are made in it
             gJoin.suitColor = suit;
             gJoin.uuid = bench ? std::string() : PlayerId_Local(); // (#346) this install's id; a bench's is made from the name (the same every run)
-            NetClient_Connect(gJoin, addr.c_str(), name, password);
+            if (const char* v = getenv("RAYLIBGAME_TEST_PROTOCOL")) gJoin.protocol = (uint32_t)atoi(v); // tests (#2824): a client of another version
+            NetClient_Connect(gJoin, addr.c_str(), cleanName, password);
             const double a0 = GetTime();
+            SlowLoopStats slowStats; waitFramesDrawn = 0; waitLongest = 0.0;
             while ((gJoin.state == NetClient::State::Connecting || gJoin.state == NetClient::State::AwaitingWelcome) && GetTime() - a0 < kClientConnectTimeout + 1.0 && !WindowShouldClose() && !cancelled) {
-                NetClient_Update(gJoin);
-                BeginDrawing(); ClearBackground(BLACK);
-                Slideshow_Draw(0.5f); // (#1070) the screenshots behind the join too
-                DrawText(waiting.c_str(), 40, 40, 30, RAYWHITE);
-                if (retrySeconds > 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
-                ShaderProgress_Draw(); // (#2240)
-                if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
-                EndDrawing(); FramePacer_Wait();
+                const double slowT0 = GetTime(); const double n0 = GetTime(); NetClient_Update(gJoin); const double net = GetTime() - n0;
+                waitFrame();
+                const double total = GetTime() - slowT0; if (gNetRole == NetRole::Client && SlowLoop_IsSlow(total)) printf("%s\n", SlowLoop_Line(SlowLoop_Phase(gJoin.state, gJoin.bake, false, false), total, net, 0.0, waitDrawCmd, waitEndDraw, slowStats, SlowLoop_LoadAvg1()).c_str()); slowStats.Add(total); waitLongest = std::max(waitLongest, total);
+            }
+            if (gNetRole == NetRole::Client) printf("slow loop: connecting ended: %s; frames drawn %d, longest %.2f s\n", SlowLoop_Summary(slowStats).c_str(), waitFramesDrawn, waitLongest);
+            const bool starting = gJoin.state == NetClient::State::Rejected && gJoin.reject.reason == NetReject::Starting;
+            // after a "starting" answer an unanswered attempt is retried too (a loaded server); other refusals are not
+            const bool unanswered = startingSince >= 0.0 && gJoin.state != NetClient::State::Joined && gJoin.state != NetClient::State::Rejected;
+            if (starting || unanswered) {
+                if (startingSince < 0.0) { startingSince = GetTime(); printf("join: server is starting, trying again every 3 s\n"); }
+                const double again = GetTime() + 3.0;
+                while (GetTime() < again && !WindowShouldClose() && !cancelled) waitFrame();
+                if (WindowShouldClose() || cancelled || GetTime() > std::max(startingSince + 120.0, t0 + retrySeconds)) break;
+                continue;
             }
             if (gJoin.state == NetClient::State::Joined || gJoin.state == NetClient::State::Rejected || GetTime() - t0 > retrySeconds || WindowShouldClose() || cancelled) break;
             WaitTime(0.5); // (the server isn't up yet)
@@ -1900,10 +2139,32 @@ int main(int argc, char** argv)
         if (cancelled && gJoin.state == NetClient::State::Joined) cancelled = false; // (the Welcome came in the same frame: joined after all)
         if (gJoin.state != NetClient::State::Joined) {
             const std::string why = cancelled ? std::string(kJoinCancelled)
+                                  : startingSince >= 0.0 && (gJoin.state != NetClient::State::Rejected || gJoin.reject.reason == NetReject::Starting) ? std::string("the server is still starting: try again in a few minutes")
                                   : gJoin.state == NetClient::State::Rejected ? std::string(NetRejectText(gJoin.reject.reason)) + (gJoin.reject.detail.empty() ? "" : " (" + gJoin.reject.detail + ")")
                                   : std::string("no answer from ") + addr;
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
             if (gJoin.conn) NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
+        // (#5827) the S0 spot's switch changes the ground: leave before generating a world that differs from the host's
+        if (const std::string why = s0terrain::JoinRefusal(gJoin.welcome.worldgen, s0terrain::Enabled()); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
+        // (#3678) the rock sequences' switch changes the ground: leave before generating a world that differs from the host's
+        if (const std::string why = Strata_JoinRefusal(gJoin.welcome.worldgen, gStrataSeq); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
+        // (#3678) the cliff field's switch changes the ground too
+        if (const std::string why = CliffField_JoinRefusal(gJoin.welcome.worldgen, gCliffField); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
             return why;
         }
@@ -1930,11 +2191,17 @@ int main(int argc, char** argv)
             const bool cached = PlanetErosion::PeekHash(bake, have) && have == gJoin.welcome.bakeHash;
             if (gJoin.welcome.bakeHash != 0 && !cached && !EnvFlag("RAYLIBGAME_NO_BAKE_FETCH") && NetClient_FetchBake(gJoin, bake)) {
                 const double f0 = GetTime();
+                SlowLoopStats slowStats; int bakeFramesDrawn = 0; double bakeLongest = 0.0; static double bakeLastDraw = 0.0;
+                WaitLoop_LogNothingShown("bake download");
                 while (gJoin.bake == NetClient::Bake::Fetching && gJoin.state == NetClient::State::Joined && !WindowShouldClose() && !cancelled) {
-                    NetClient_Update(gJoin);
+                    const double slowT0 = GetTime(); double slowNet = 0.0, slowDrawStart = 0.0;
+                    { const double n0 = GetTime(); NetClient_Update(gJoin); slowNet += GetTime() - n0; }
                     const double mb = gJoin.bakeGot / 1048576.0, totalMb = gJoin.welcome.bakeBytes / 1048576.0, secs = GetTime() - f0;
                     static double lastPrint = -10.0;
                     if (bench && GetTime() - lastPrint > 2.0) { lastPrint = GetTime(); printf("join: erosion bake from the server: %.1f of %.1f MB\n", mb, totalMb); }
+                    if (WaitLoop_NothingShownHere() && GetTime() - bakeLastDraw < 0.1) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); slowStats.Add(GetTime() - slowT0); continue; }
+                    bakeLastDraw = GetTime();
+                    slowDrawStart = GetTime();
                     BeginDrawing(); ClearBackground(BLACK);
                     Slideshow_Draw(0.5f);
                     const int bw = GetScreenWidth() / 3, bx = (GetScreenWidth() - bw) / 2, by = GetScreenHeight() / 2;
@@ -1943,8 +2210,10 @@ int main(int argc, char** argv)
                     DrawRectangle(bx, by, (int)(bw * std::clamp((float)(mb / std::max(0.001, totalMb)), 0.02f, 1.0f)), 14, SKYBLUE);
                     DrawText(TextFormat("%.1f of %.1f MB, %.1f MB/s", mb, totalMb, secs > 0.5 ? mb / secs : 0.0), bx, by + 24, 20, Fade(RAYWHITE, 0.7f));
                     if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
-                    EndDrawing();
+                    const double drawCmd = GetTime() - slowDrawStart; const double endT0 = GetTime(); EndDrawing(); const double endDrawing = GetTime() - endT0; FrameFence_EndFrame(); ++bakeFramesDrawn; bakeLongest = std::max(bakeLongest, GetTime() - slowT0);
+                    const double total = GetTime() - slowT0; if (gNetRole == NetRole::Client && SlowLoop_IsSlow(total)) printf("%s\n", SlowLoop_Line("bake download", total, slowNet, 0.0, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); slowStats.Add(total);
                 }
+                if (gNetRole == NetRole::Client) printf("slow loop: bake download ended: %s; frames drawn %d, longest %.2f s\n", SlowLoop_Summary(slowStats).c_str(), bakeFramesDrawn, bakeLongest);
                 printf("join: erosion bake from the server: %s, %.1f MB in %.1f s\n",
                        gJoin.bake == NetClient::Bake::Done ? "done" : cancelled ? "cancelled" : "failed (baking it here)", gJoin.bakeGot / 1048576.0, GetTime() - f0);
                 if (cancelled || WindowShouldClose() || gJoin.state != NetClient::State::Joined) {
@@ -1958,7 +2227,13 @@ int main(int argc, char** argv)
         const WorldGenParams joinParams = WorldGenParams_FromText(gJoin.welcome.worldgen);
         WorldGenParams_Save(WorldSavePath(), joinParams);
         gSandboxWorld = gJoin.welcome.sandbox;
+        Structures_Reset(); // (#5698) an earlier world's sites and marks would hide the server's
         world.objects.clear();
+        if (!gInFrame && IsWindowReady()) { // (#5668) one presented loading frame before the blocking build below: otherwise the menu / download picture freezes for it (a cached bake skips the download loop entirely)
+            BeginDrawing(); ClearBackground(BLACK); Slideshow_Draw(0.5f);
+            DrawText("Loading the server's world...", GetScreenWidth() / 2 - 160, GetScreenHeight() / 2, 28, RAYWHITE);
+            EndDrawing(); FramePacer_Wait(); ++gPreLoadFramesDrawn;
+        }
         generateWorld(world);
         gNetClient = &gJoin;
         // (#776) what we held of this world last time: the sync then fetches only what changed since
@@ -1977,6 +2252,7 @@ int main(int argc, char** argv)
         gCreativeGive = [](const std::string& item, int count) { NetClient_CreativeGive(gJoin, item, count); }; // (#866)
         gSetGemRequest = [](const std::string& item, const std::string& data, const std::string& gem) { NetClient_SetGem(gJoin, item, data, gem); }; // (#1219)
         gCraftRequest = [](int index, const std::string& output, int count, bool useChests, bool recursive) { NetClient_Craft(gJoin, index, output, count, useChests, recursive); }; // (#338) and our crafting
+        gAssembleRequest = [](const std::string& cls, const AssemblySlots& slots) { NetClient_Assemble(gJoin, cls, slots); }; // (#5589)
         gSkillSpendRequest = [](const std::string& perk) { NetClient_SkillSpend(gJoin, perk); }; // (#920) perk points are the server's
         gSkillSlotRequest = [](const std::string& perk, bool slot) { NetClient_SkillSlot(gJoin, perk, slot); }; // (#3377)
         gGearBenchRequest = [](int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { NetClient_GearBench(gJoin, op, item, data, affix, item2, data2); }; // (#3353)
@@ -1995,6 +2271,9 @@ int main(int argc, char** argv)
         };
         gMachineInsertData = [](uint64_t bodyId, uint32_t plot, int part, int action, const std::string& item, int slot, const std::string& data) { // (#1446 2b)
             if (Planetoid* b = Planetoid::find(bodyId)) NetClient_MachineAction(gJoin, b->netId, plot, part, action, item, 1, slot, 0, data);
+        };
+        gMachineInsertFraction = [](uint64_t bodyId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int centi) { // (#1324)
+            if (Planetoid* b = Planetoid::find(bodyId)) NetClient_MachineAction(gJoin, b->netId, plot, part, action, item, count, slot, 0, {}, centi);
         };
         gForgeRequest = [](uint64_t bodyId, uint32_t plot, int part, int op, int stroke, int x, int y, int dx, int dy) { // (#1613 slice 4)
             if (Planetoid* b = Planetoid::find(bodyId)) NetClient_ForgeAction(gJoin, b->netId, plot, part, op, stroke, x, y, dx, dy);
@@ -2025,6 +2304,10 @@ int main(int argc, char** argv)
     bool hostLoaded = false;
     if (!hostSave.empty()) { // --host (#311): the server's world, saved back to the same file
         SetWorldSavePath(hostSave.c_str());
+        s0world::gHosting = true; // (#4176) multiplayer keeps the old water from the load on
+        std::string backup, why; // (#6380) and so does the save from now on: switched before anything loads or writes it
+        if (!GameSave_ReadyToHost(hostSave, backup, why)) { printf("host: %s\n", why.c_str()); Net_Shutdown(); CloseWindow(); if (serverMode) ServerExit(1); return 1; }
+        if (!backup.empty()) printf("host: %s now uses the old water (multiplayer has no other; water moved with the new water is lost), backup: %s\n", hostSave.c_str(), backup.c_str());
         if (FILE* probe = fopen(hostSave.c_str(), "rb")) {
             fclose(probe);
             hostLoaded = LoadWorldSave(world);
@@ -2034,6 +2317,10 @@ int main(int argc, char** argv)
         if (!hostLoaded && world.objects.empty()) generateWorld(world);
     }
     if (!benchAtSave && !hostLoaded && !world.objects.empty()) StartNewWorld(world, false, !bench);
+    if (gNetRole == NetRole::Client) Packs_Detach(inventory); // (#5638) StartNewWorld above is local-only
+    else if (hostLoaded || loadedAtStart) Packs_AttachLocal(inventory); // (#5638) a loaded host/--load world skipped StartNewWorld
+    // (#4176) The S0 switch of a world not read from a save (a new host's too); a loaded one keeps its own.
+    s0world::StartWorldSetting(hostLoaded || loadedAtStart);
     if (!hostSave.empty() && !hostLoaded) SaveWorld(world);
     if (!bench) Settings_Load();
     Settings_PrintInEffect(); // (#5170)
@@ -2462,6 +2749,7 @@ int main(int argc, char** argv)
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--test-terrain-gpu") {
+            const PlanetField::RawRocks raw; // (#5829) the shader knows no building footprints
             // Plan 6 step 3 (#146): the GPU port of the height map (resources/compute/terrain.glsl) against
             // PlanetField::elevationBase over 1M points: random directions (half near the start, half anywhere)
             // and footprints 0-1024 m. Gate: every height within 1e-4 m (1e-3 m off NVIDIA for now: #4790).
@@ -2469,6 +2757,7 @@ int main(int argc, char** argv)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             ComputeProgram prog;
             if (!pf || !prog.load("resources/compute/terrain_test.comp")) { printf("bench: terrain gpu: no planet or shader -> FAIL\n"); return 1; }
+            fmaProbeGpu(); // (#5913) informational: which float primitive this driver rounds differently
             const int N = 1 << 20;
             std::vector<float> in(N * 4);
             std::mt19937 rng(11);
@@ -2694,7 +2983,39 @@ int main(int argc, char** argv)
             const bool sPass = swampSites.empty() || (swampPts > 0 && swampOver == 0 && sBlocks > 0 && sbOver == 0);
             printf("bench: terrain gpu: swamps: %d sites; %d points pulled down, %d over %s m; %d blocks, %lld samples over 1e-4, worst %.3g -> %s\n",
                    (int)swampSites.size(), swampPts, swampOver, ptTolStr, sBlocks, sbOver, sbWorst, sPass ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 && gPass && dPass && fPass && sPass ? 0 : 1;
+            // (#5827) The S0 test spot (its switch on, its planet): the blocks above never meet its 128 m box, so blocks
+            // centred on a 4 x 4 grid of its ground, at 0.25-2 m strides (stones are built at these). Counted as in the
+            // box: samples of a fully prepared column in the stones' depth band, where the CPU and GPU leave them out.
+            bool s0Pass = true;
+            if (s0terrain::Enabled() && pf->terrainSeed() == s0terrain::kFieldSeed) {
+                int xBlocks = 0, xTotal = 0; long long xIn = 0, xNoStones = 0, xOver = 0; double xWorst = 0.0;
+                for (float y : { -48.0f, -16.0f, 16.0f, 48.0f })
+                    for (float x : { -48.0f, -16.0f, 16.0f, 48.0f })
+                        for (float stride : { 0.25f, 0.5f, 1.0f, 2.0f }) {
+                            ++xTotal;
+                            const Vector3 d = s0terrain::DirAt(x, y, pf->radius);
+                            const Vector3 o = Vector3AddValue(Vector3Scale(d, pf->radius + pf->elevation(d)), -0.5f * stride * (E - 1));
+                            const float fp = std::max(stride, 1.0f);
+                            PlanetField::BlockGrid g;
+                            if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                            pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                            if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: S0 box block dispatch failed -> FAIL\n"); return 1; }
+                            ++xBlocks;
+                            for (size_t k = 0; k < cpuB.size(); ++k) {
+                                const Vector3 q = Vector3Add(o, Vector3Scale({ (float)(k % E), (float)(k / E % E), (float)(k / E / E) }, stride));
+                                const Vector3 qd = Vector3Normalize(q);
+                                if (s0terrain::Prepared(qd, pf->radius) < 1.0f) continue;
+                                const double e = fabs((double)gpuB[k] - cpuB[k]);
+                                ++xIn; xWorst = std::max(xWorst, e); xOver += e > 1e-4;
+                                const float depth = pf->radius + pf->elevation(qd) - Vector3Length(q);
+                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 0.999f;
+                            }
+                        }
+                s0Pass = xBlocks > 0 && xNoStones > 0 && xOver == 0;
+                printf("bench: terrain gpu: S0 box: %d of %d blocks, %lld samples inside the box (%lld in the no-stones band), %lld over 1e-4, worst %.3g -> %s\n",
+                       xBlocks, xTotal, xIn, xNoStones, xOver, xWorst, s0Pass ? "PASS" : "FAIL");
+            }
+            return over == 0 && bOver == 0 && gPass && dPass && fPass && sPass && s0Pass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {
@@ -2897,6 +3218,9 @@ int main(int argc, char** argv)
         std::string status;
         Host_SetAutosaveMinutes(autosaveMinutes);
         printf("host: autosave %s\n", autosaveMinutes > 0.0 ? TextFormat("every %g minutes, and on shutdown", autosaveMinutes) : "off (still on shutdown)");
+        // (#2824) A bench's clients join this process: take the samples before it listens, not inline in the first Hello
+        // (47-75 s of main thread at -O1, which timed the clients out).
+        if (bench) WorldFingerprint(world);
         Host_Start(hostPort, status);
         printf("host: %s\n", status.c_str());
         Events_SetLocalPlayerTimer(false); // (#2716) this process's own player is a stand-in at the spawn: no meteor showers
@@ -2956,6 +3280,7 @@ int main(int argc, char** argv)
                 if (!reply.empty()) Host_Say(reply, 0, session);
             });
         }
+        if (warmsFingerprint) WorldFingerprint_ExpectWarm(); // (#2824) joins before the samples are in are told to retry
         if (serverMode) { ServerConsole_Start(); ServerShutdown_Install(); printf("server: ready. Console commands: help, status, list, save, say <text>, kick <name> [reason], stop\n"); }
     }
     if (bench) {
@@ -3356,8 +3681,17 @@ int main(int argc, char** argv)
     double playStepAt = 0.0;
     std::string playSave;
     double playLoadStart = -2.0; // --play-load (#509): -2 load not issued yet, -1 loading, else the walk's start
+    SlowLoopStats slowStats;
     while (windowKeepAlive && !WindowShouldClose())
     {
+        const bool slowClient = gNetRole == NetRole::Client; double slowT0 = GetTime(), slowNet = 0.0, slowWorld = 0.0, slowWorldStart = 0.0, slowDrawStart = 0.0;
+        World_AdvanceEditFrame(); // (#6170) the edit batches' frame clock: once per game-loop iteration, not in worldUpdate
+        static std::deque<double> capFrameTimes; // bench runs only: frame times in the last 10 s (#6892)
+        if (bench) {
+            const double now = GetTime();
+            capFrameTimes.push_back(now);
+            while (!capFrameTimes.empty() && capFrameTimes.front() < now - 10.0) capFrameTimes.pop_front();
+        }
         Steam_RunCallbacks(); // (#323) once per frame
 
         // (#323 review) The host lobby create is asynchronous (the id arrives through the LobbyCreated
@@ -3386,7 +3720,7 @@ int main(int argc, char** argv)
                     pendingMenu = MenuResult{};
                     pendingMenu.action = MenuAction::JoinGame;
                     pendingMenu.address = "steam:" + std::to_string(inviteHostId);
-                    pendingMenu.name = joinName;
+                    pendingMenu.name = Settings_LocalNameOrDefault(joinName);
                     pendingMenu.password = joinPassword;
                     pendingMenu.suitColor = joinSuit;
                 } else printf("lobby invite %llu: cannot join mid-session; dropped\n", (unsigned long long)inviteLobbyId);
@@ -3452,8 +3786,19 @@ int main(int argc, char** argv)
                    ws.preloadNodes, GetTime() - preloadT0, TerrainArena_Stats().vertices / 1048576.0, ws.nodes);
             preloadT0 = -1.0;
         }
+        static bool benchStallLogged300 = false; // one 300 s line per run, loading or not (#6892)
+        static double testFirstAt = -1.0; // first frame a test branch ran (#6892)
+        if (bench && !benchStallLogged300 && benchStart < 0.0 && GetTime() >= 300.0) {
+            benchStallLogged300 = true;
+            const bool idle = WorldIdle();
+            const std::string pending = idle ? "" : WorldIdlePendingText(WorldIdleWaitInfo(), WorldLodPending(world));
+            const std::string where = loading ? TextFormat("still in the loading screen for %.1f s", GetTime() - loadStart) : "timed window not started";
+            printf("bench: still pending at 300 s: %s, test started: %s, world idle: %s, %s, frames in last 10 s: %d\n",
+                   where.c_str(), testFirstAt >= 0.0 ? "yes" : "no", idle ? "yes" : "no", pending.empty() ? "nothing pending" : pending.c_str(), (int)capFrameTimes.size());
+        }
         if (bench && loading) Scenario_Loading(); // (#1422) a run held in a loading screen still beats and times out
         if (bench && !loading) { // scripted tests wait out the loading screen (a half-built world is no game state)
+            bool noBranch = false;
             if (benchStart < 0.0 && preloadT0 >= 0.0) {
                 // --preload-spawn: the timed window starts after the spawn preload, as play does
             } else if (benchStart < 0.0) {
@@ -3502,11 +3847,15 @@ int main(int argc, char** argv)
                     }
                     benchPaint = false;
                 } else if (WorldIdle() && benchSaveLoad && benchWalkSeconds <= 0.0 && benchMineStrokes == 0 && benchFlySeconds <= 0.0) {
-                    const int editsBefore = GetWorldStats().edits;
+                    const auto countEdits = [&]() { int n = 0; for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get())) if (p->edits) n += (int)p->edits->strokes; return n; };
+                    const int editsBefore = countEdits();
                     const int itemsBefore = inventory.count("stone") + inventory.count("regolith");
                     const bool ok = SaveWorld(world) && LoadWorldSave(world); // restores camera + player from the file
-                    printf("bench: save/load %s (%d edits, %d stone+regolith before / %d after)\n", ok ? "ok" : "FAILED",
-                           editsBefore, itemsBefore, inventory.count("stone") + inventory.count("regolith"));
+                    const int editsAfter = countEdits();
+                    const int itemsAfter = inventory.count("stone") + inventory.count("regolith");
+                    const bool pass = ok && editsAfter == editsBefore && itemsAfter == itemsBefore;
+                    printf("bench: save/load %s (%d edits, %d stone+regolith before / %d edits, %d after) -> %s\n", ok ? "ok" : "FAILED",
+                           editsBefore, itemsBefore, editsAfter, itemsAfter, pass ? "PASS" : "FAIL");
                     benchSaveLoad = false;
                 } else if (benchSuffocate && benchWalkSeconds <= 0.0 && benchFlySeconds <= 0.0 && benchMineStrokes == 0) {
                     // Scripted survival: out of oxygen -> die -> respawn at the start, at rest.
@@ -3632,7 +3981,7 @@ int main(int argc, char** argv)
                         TerrainTool_Update(world, PlayerInput::None(), true); // aim only
                         uint64_t id = 0;
                         if (!TerrainTool_AimingPlant(&id)) {
-                            if (++chopMisses > 30) { printf("bench: --test-chop: could not aim at the trunk: FAIL\n"); benchChop = false; }
+                            if (++chopMisses > 30) { printf("bench: --test-chop: could not aim at the trunk -> FAIL\n"); benchChop = false; }
                         } else {
                             if (!chopId) { chopId = id; chopWood0 = inventory.count("any_log"); }
                             ++chopSwings;
@@ -3971,6 +4320,18 @@ int main(int argc, char** argv)
                         const int got = inventory.count("iron_ingot") + inventory.count("iron_plate") - factRefundBefore;
                         printf("bench: factory: removed the chest: %d iron ingots or plates back in the inventory -> %s\n", got, got > 0 ? "PASS" : "FAIL");
                         benchFactory = 0;
+                    }
+                } else if (benchProgression && progPhase == 0 && !WorldIdle()) {
+                    noBranch = true; // waiting for idle, not started (#6892)
+                    if (progWaitStart < 0.0) progWaitStart = progWaitLog = GetTime();
+                    const WorldIdleWait w = WorldIdleWaitInfo();
+                    const char* cond = w.generationActive ? "generation still streaming" : w.foregroundBuilds ? "foreground builds" : w.foregroundJobsBusy ? "foreground jobs busy" : w.foregroundResults ? "foreground results waiting for upload" : w.foregroundPendingUploads ? "foreground pending uploads" : "idle check false";
+                    if (GetTime() - progWaitStart >= 600.0) {
+                        printf("bench: progression: FAIL waiting for an idle world after 600 s: %s\n", cond);
+                        benchProgression = false; // progressionExit stays 1: non-zero exit
+                    } else if (GetTime() - progWaitLog >= 30.0) {
+                        progWaitLog = GetTime();
+                        printf("bench: progression: waiting for an idle world (%.0f s): %s\n", GetTime() - progWaitStart, cond);
                     }
                 } else if (benchProgression && (progPhase > 0 || WorldIdle())) {
                     // --test-progression (milestone 5 gate): bare hands to a working LV machine.
@@ -4670,13 +5031,14 @@ int main(int argc, char** argv)
                             // fall (a confluence's neighbouring branch may differ by a little), the bed lies
                             // under it, and the path ends at the sea.
                             float worstUp = 0.0f, prev = 1e30f, dryRun = 0.0f, worstDry = 0.0f;
+                            size_t worstAt = 0, worstFrom = 0, prevAt = 0; float worstBefore = 0.0f, worstAfter = 0.0f;
                             int wet = 0;
                             for (size_t i = 0; i < dirs.size(); ++i) {
                                 const float w = pf->waterElevation(dirs[i]);
                                 const float e = pf->elevation(dirs[i]);
                                 if (w != PlanetField::kNoWater) {
-                                    if (prev < 1e29f) worstUp = std::max(worstUp, w - prev);
-                                    prev = std::min(prev, w);
+                                    if (prev < 1e29f && w - prev > worstUp) { worstUp = w - prev; worstAt = i; worstFrom = prevAt; worstBefore = prev; worstAfter = w; }
+                                    if (w < prev) { prev = w; prevAt = i; }
                                 }
                                 if (w != PlanetField::kNoWater && e < w - 0.2f) { ++wet; dryRun = 0.0f; }
                                 else {
@@ -4691,7 +5053,16 @@ int main(int argc, char** argv)
                             }
                             const float wetShare = dirs.empty() ? 0.0f : (float)wet / dirs.size();
                             check(dirs.size() > 100, "a long river");
-                            check(worstUp < 0.05f, "the surface never rises walking downstream");
+                            if (!(worstUp < 0.05f)) {
+                                printf("bench: rivers: FAILED the surface never rises walking downstream (seed %u)\n", p->seed);
+                                ok = false;
+                                // Metres along the path: each piece restarts the 5 m sampling, so index * 5 would overstate it.
+                                auto along = [&](size_t n) { float d = 0.0f; for (size_t k = 1; k <= n; ++k) d += Vector3Distance(dirs[k - 1], dirs[k]); return d * pf->radius; };
+                                const float deg = 180.0f / 3.14159265f;
+                                printf("bench: rivers: worst rise %.3f m at station %.0f m, lat %.4f lon %.4f: level %.2f m to %.2f m over %.0f m\n",
+                                       worstUp, along(worstAt), asinf(dirs[worstAt].y) * deg, atan2f(dirs[worstAt].z, dirs[worstAt].x) * deg,
+                                       worstBefore, worstAfter, along(worstAt) - along(worstFrom));
+                            }
                             check(wetShare > 0.9f, "water in the channel along the river");
                             check(!dirs.empty() && pf->elevation(dirs.back()) < 3.0f, "it ends at the sea (or the polar ice shelf)");
                             riverLongest = s.longestKm; riverBuild = (float)buildS; riverWet = wetShare;
@@ -6067,7 +6438,7 @@ int main(int argc, char** argv)
                         }
                     printf("\nbench: recipes: ore outside smelting/processing (#214): %zu", oreUses.size());
                     for (const auto& s : oreUses) printf("  [%s]", s.c_str());
-                    printf("\nbench: recipes: %s\n", missing.empty() && oreUses.empty() ? "PASS" : "FAIL");
+                    printf("\nbench: recipes: %s\n", missing.empty() && oreUses.empty() ? "-> PASS" : "-> FAIL");
                     benchRecipes = false;
                 } else if (benchShotTabs > 0 && (benchShotTabs > 1 || WorldIdle())) {
                     // --shot-tabs: screenshots of the Quest tree (some progress) and Suit tabs.
@@ -6105,7 +6476,7 @@ int main(int argc, char** argv)
                         { // (#828) the Team tab with a claim 60 m from the player (single player: a team of one)
                             Planetoid* p = player.nearest;
                             int team = Teams_Of(PlayerId_Local());
-                            if (!team) team = Teams_CreateSolo(PlayerId_Local(), settings.mpName);
+                            if (!team) team = Teams_CreateSolo(PlayerId_Local(), Settings_LocalNameOrDefault(settings.mpName));
                             std::string why;
                             if (p) {
                                 const Vector3 here = p->toLocalD(player.position).toFloat();
@@ -9263,7 +9634,7 @@ int main(int argc, char** argv)
                         benchAnimalPath = false;
                     }
                 } else if (benchThreats && (threatPhase > 0 || WorldIdle())) {
-                    // --test-threats: after dark a dusk stalker comes 45-60 m out and hunts (a bite hurts); a
+                    // --test-threats: after dark a dusk stalker comes 85-95 m out and hunts (a bite hurts); a
                     // campfire keeps it off; daylight sends it away; peaceful worlds get none; a thornback
                     // charges when you come close and can be fought off.
                     Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
@@ -9288,10 +9659,10 @@ int main(int argc, char** argv)
                         Animals_Update(world, 0.1f, 0.1f, false);
                         threatSpawned = Animals_NightCount();
                         const float d0 = nearestNight();
-                        check(threatSpawned == 1 && d0 > 40.0f && d0 < 65.0f, "a stalker comes out of the dark 45-60 m away");
-                        step(15.0f);
+                        check(threatSpawned == 1 && d0 >= 80.0f && d0 < 100.0f, "a stalker comes out of the dark 80-100 m away"); // (#3692)
+                        step(30.0f); // (#3692: 90 m at 5.2 m/s)
                         threatBite = 100.0f - survival.health;
-                        if (threatBite <= 0.0f) printf("bench: threats: the stalker ended %.1f m away after 15 s\n", nearestNight());
+                        if (threatBite <= 0.0f) printf("bench: threats: the stalker ended %.1f m away after 30 s\n", nearestNight());
                         check(threatBite > 0.0f, "it hunts the player down and bites");
                         // A campfire beside the player: no more bites; the stalker keeps its distance.
                         survival.health = 100.0f;
@@ -10460,6 +10831,10 @@ int main(int argc, char** argv)
                     printf("bench:   chunk placement error   float %.3f mm   double %.4f mm\n", chunkOld * 1000.0, chunkNew * 1000.0);
                     printf("bench:   texture coordinate step float %.3f mm   wrapped %.4f mm\n", texOld, texNew);
                     printf("bench:   anchor round trip error float %.3f mm   double %.6f mm\n", anchorOld * 1000.0, anchorNew * 1000.0);
+                    const bool precisionOk = nearChunks > 0 && chunkNew < 0.001 && chunkNew < chunkOld &&
+                                             texNew < 0.1f && texNew < texOld && anchorNew < 0.001 && anchorNew < anchorOld;
+                    printf("bench: precision: chunk %.4f mm, texture %.4f mm, anchor %.6f mm -> %s\n",
+                           chunkNew * 1000.0, texNew, anchorNew * 1000.0, precisionOk ? "PASS" : "FAIL");
                     benchPrecision = false;
                     }
                 } else if (benchGravity && WorldIdle()) {
@@ -10632,6 +11007,7 @@ int main(int argc, char** argv)
                     // Scripted mining: look at the ground, dig N strokes through the real tool path,
                     // craft everything possible, then build a few strokes back.
                     if (!mineStarted) {
+                        mineRequested = benchMineStrokes;
                         player.flyMode = false;
                         player.forward = Vector3Normalize(Vector3Add(Vector3Scale(player.up, -0.8f), Vector3Scale(player.forward, 0.6f)));
                         mineStarted = true;
@@ -10659,9 +11035,10 @@ int main(int argc, char** argv)
                         for (int b = 0; b < 3; ++b) built += TerrainTool_Stroke(false) ? 1 : 0;
                         std::string inv;
                         for (const ItemDef& d : itemDB.items()) if (inventory.amount(d.id) > 0.0) inv += " " + d.id + "=" + TextFormat("%.2f", inventory.amount(d.id));
-                        printf("bench: mined %d strokes%s, crafted %d times, built %d strokes (fillers %d -> %d); inventory:%s\n",
+                        printf("bench: mined %d strokes%s, crafted %d times, built %d strokes (fillers %d -> %d); inventory:%s -> %s\n",
                                minedStrokes, mineStoppedEarly ? " (hole left arm's reach)" : "", mineCrafted, built, fillersBefore,
-                               inventory.count("stone") + inventory.count("regolith"), inv.c_str());
+                               inventory.count("stone") + inventory.count("regolith"), inv.c_str(),
+                               (minedStrokes == mineRequested && !mineStoppedEarly) ? "PASS" : "FAIL");
                         benchMineStrokes = 0;
                         minePhase = 3;
                     }
@@ -10878,11 +11255,26 @@ int main(int argc, char** argv)
                         }
                         benchWalkSeconds = 0.0;
                     }
-                } else if ((WorldIdle() && benchReload <= 0 && !benchLoadHold && benchDigStrokes == 0 && !benchPaint && !benchSaveLoad && benchWalkSeconds <= 0.0 && benchMineStrokes == 0 && minePhase != 2 && benchFlySeconds <= 0.0 && !benchSuffocate && benchOrbitSeconds <= 0.0 && !benchRide && !benchPark && !benchGravity && !benchPrecision && !benchMantle && !benchAirJump && !benchMoon && !benchHole && !benchWall && !benchDoorway && !benchLedge && !benchTor && !benchMachines && !benchFall && !benchHover && !benchNetIds && !benchNet && !benchTwoPlayers && !benchFingerprint && !benchInterest && !benchTeleClose && !benchMenus && !benchWater && !benchFlyFollow && !benchHotbar && !benchInventory && !benchMap && !benchViewmodel && !benchQuests && !benchHunger && !benchFarm && !benchAnimals && !benchThreats && !benchAnimalPath && !benchDam && !benchFlowMeter && !benchPartWall && !benchPressure && benchShotTabs == 0 && !benchForest && !benchFlow && !benchPond && !benchBucket && !benchWaterSpeed && benchFluidLoad <= 0.0f && !benchFlowShade && !benchPump && !benchTerrain && !benchWind && !benchCampfire && !benchCaveMouth && !benchTestCaves && !benchMountain && !benchShelter && !benchRoom && !benchFacing && !benchDungeon && !benchDungeonTraps && !benchSaveSplit && !benchPosture && !benchPause && !benchBite && !benchPlacement && !benchShotDig && !benchShadow && !benchParticles && !benchBiomes && !benchOil && !benchSpring && !benchShotAnimals && !benchShotAvatar && !benchShotMachines && benchShotBiomes < 0 && !benchFarForest && !benchRecipes && !benchWeather && !benchDecor && !benchMaterials && !benchDamage && !benchCrafting && !benchSuit && !benchTools && !benchRivers && !benchRing && !benchRocket && !benchStation && !benchBlueprint && !benchSmallBody && !benchTrees && !benchChop && benchPersist == 0 && benchBuild == 0 && benchFactory == 0 && !benchCombat && !benchBed && !benchHost && !benchIdleDrift && !benchTeams && !benchClaimOffline && !benchSkills && !benchInventoryFps && !benchJoinedItems && !benchJoin && !benchTimeFollow && benchPlayerCost == 0 && !benchNetAnimals && !benchNetQuests && !benchNetMachines && !benchNetPlants && !benchNetClaims && !benchNetAbuse && !benchNetMove && !benchNetDig && !benchNetBuild && !benchNetSync && !benchShotMpMenu && !benchMpMenu && benchMpBots == 0 && !benchShower && !benchProgression && (benchUnfocus <= 0.0f || unfocusPhase >= 6)) || GetTime() > 600.0) {
+                } else if ((WorldIdle() && benchReload <= 0 && !benchLoadHold && benchDigStrokes == 0 && !benchPaint && !benchSaveLoad && benchWalkSeconds <= 0.0 && benchMineStrokes == 0 && minePhase != 2 && benchFlySeconds <= 0.0 && !benchSuffocate && benchOrbitSeconds <= 0.0 && !benchRide && !benchPark && !benchGravity && !benchPrecision && !benchMantle && !benchAirJump && !benchMoon && !benchHole && !benchWall && !benchDoorway && !benchLedge && !benchTor && !benchMachines && !benchFall && !benchHover && !benchMeteor && !benchTrapping && !benchFill && !benchFishing && !benchStructures && !benchTorch && !benchTime && !benchDatabase && !benchQuestPins && !benchGameMode && !benchNetIds && !benchNet && !benchTwoPlayers && !benchFingerprint && !benchInterest && !benchTeleClose && !benchMenus && !benchWater && !benchFlyFollow && !benchHotbar && !benchInventory && !benchMap && !benchViewmodel && !benchQuests && !benchHunger && !benchFarm && !benchAnimals && !benchThreats && !benchAnimalPath && !benchDam && !benchFlowMeter && !benchPartWall && !benchPressure && benchShotTabs == 0 && !benchForest && !benchFlow && !benchPond && !benchBucket && !benchWaterSpeed && benchFluidLoad <= 0.0f && !benchFlowShade && !benchPump && !benchTerrain && !benchWind && !benchCampfire && !benchCaveMouth && !benchTestCaves && !benchMountain && !benchShelter && !benchRoom && !benchFacing && !benchDungeon && !benchDungeonTraps && !benchSaveSplit && !benchPosture && !benchPause && !benchBite && !benchPlacement && !benchShotDig && !benchShadow && !benchParticles && !benchBiomes && !benchOil && !benchSpring && !benchShotAnimals && !benchShotAvatar && !benchShotMachines && benchShotBiomes < 0 && !benchFarForest && !benchRecipes && !benchWeather && !benchDecor && !benchMaterials && !benchDamage && !benchCrafting && !benchSuit && !benchTools && !benchRivers && !benchRing && !benchRocket && !benchStation && !benchBlueprint && !benchSmallBody && !benchTrees && !benchChop && benchPersist == 0 && benchBuild == 0 && benchFactory == 0 && !benchCombat && !benchBed && !benchHost && !benchIdleDrift && !benchTeams && !benchClaimOffline && !benchSkills && !benchInventoryFps && !benchJoinedItems && !benchJoin && !benchTimeFollow && benchPlayerCost == 0 && !benchNetAnimals && !benchNetQuests && !benchNetMachines && !benchNetPlants && !benchNetClaims && !benchNetAbuse && !benchNetMove && !benchNetDig && !benchNetBuild && !benchNetSync && !benchShotMpMenu && !benchMpMenu && benchMpBots == 0 && !benchShower && !benchProgression && (benchUnfocus <= 0.0f || unfocusPhase >= 6)) || GetTime() > 600.0) {
+                    const bool capStarted = testFirstAt >= 0.0;
+                    const double capStartedAgo = capStarted ? GetTime() - testFirstAt : 0.0;
+                    const bool capOver = GetTime() > 600.0;
                     benchStart = GetTime();
+                    if (capOver) {
+                        const bool idle = WorldIdle();
+                        const std::string pending = idle ? "" : WorldIdlePendingText(WorldIdleWaitInfo(), WorldLodPending(world));
+                        printf("bench: cap 600 s: test started: %s (%.1f s ago)\n", capStarted ? "yes" : "no", capStartedAgo);
+                        printf("bench: cap 600 s: world idle: %s%s, frames in last 10 s: %d\n", idle ? "yes" : "no",
+                               idle ? "" : (pending.empty() ? ", nothing pending" : (", " + pending).c_str()), (int)capFrameTimes.size());
+                    }
+                    if (WorldIdle()) printf("bench: world idle at %.2f s\n", GetTime());
+                    if (GetTime() > 600.0 && !WorldIdle()) printf("bench: world never idle after 600 s -> FAIL\n");
                     printf("bench: world ready after %.2f s (%d chunks, avg build %.2f ms of which sampling %.2f ms, %d worker threads)\n",
                         GetWorldStats().lastGenerationSeconds, GetWorldStats().chunks, GetWorldStats().avgBuildMs, GetWorldStats().avgSampleMs, GetWorldStats().workerThreads);
+                } else {
+                    noBranch = true;
                 }
+                if (!noBranch && testFirstAt < 0.0 && benchStart < 0.0) testFirstAt = GetTime();
             }
             double t = (benchStart < 0.0) ? 0.0 : GetTime() - benchStart;
             // #127: how far the camera moves against the planet over the timed window (a still bench view: ~0).
@@ -11127,10 +11519,36 @@ int main(int argc, char** argv)
                     Image view = LoadImageFromScreen();
                     EndDrawing();
                     Color* px = LoadImageColors(view);
-                    if (FlatPicture(px, (long)view.width * view.height))
+                    if (FlatPicture(px, (long)view.width * view.height)) {
                         printf("bench: the 3D view is one flat colour (%d %d %d) -> FAIL\n", px ? px[0].r : 0, px ? px[0].g : 0, px ? px[0].b : 0);
+                        // (#6710) Evidence for the failure: what ran, where the camera was, and the frame itself.
+                        const DVec3 eye = ViewEye(world);
+                        double height = -1.0;
+                        const Planetoid* best = nullptr; float bestD = 1e30f;
+                        for (const auto& o : world.objects) {
+                            const Planetoid* p = dynamic_cast<const Planetoid*>(o.get());
+                            if (!p || !p->field) continue;
+                            const float d = Vector3Length(p->toLocal(world.camera.position)) - p->field->maxRadius();
+                            if (d < bestD) { bestD = d; best = p; }
+                        }
+                        if (best && bestD < 500.0f) {
+                            const Vector3 local = best->toLocal(world.camera.position);
+                            const float r = Vector3Length(local);
+                            const Vector3 dir = Vector3Normalize(local);
+                            for (float d = 0.0f; d <= 500.0f; d += 1.0f)
+                                if (best->field->density(Vector3Scale(dir, r - d), best->edits.get()) >= ISO_LEVEL) { height = d; break; }
+                        }
+                        std::string args;
+                        for (int i = 0; i < argc; ++i) { if (i) args += ' '; args += argv[i]; }
+                        const std::string path = FlatEvidencePath(Scenario_Active() ? Scenario_RunDir() : std::string());
+                        ExportImage(view, path.c_str());
+                        printf("bench: flat view evidence: %s | camera %.1f %.1f %.1f, %.1f m over the ground | saved %s\n",
+                               args.c_str(), eye.x, eye.y, eye.z, height, path.c_str());
+                    }
                     UnloadImageColors(px);
                     UnloadImage(view);
+                } else if (gNoRender) {
+                    printf("bench: end view check not done: no drawing\n");
                 }
                 break;
             }
@@ -11171,6 +11589,7 @@ int main(int argc, char** argv)
         if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open() && !GlyphUI_IsOpen()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
+            else if (PlayerInput_BindingPressed(Act::Use) && SurvivorUseOpen() && Arrival_UseKey(world, ViewEye(world), ViewDir(world))) {} // (#3778) E asks the survivor looked at to join
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && !GameUI_InventoryOpen() && !Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController() && Caravan_RequestBarter()) {} // (#3781) E beside a visiting caravan opens its barter, as RMB does
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && (GameUI_InventoryOpen() || (!Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController()))) GameUI_ToggleInventory(); // (#1103: E on a campfire lights it; #2072: opens a cache, pulls a lever, unlocks a vault door)
             else if (onFoot && PlayerInput_BindingPressed(Act::Crafting)) GameUI_ShowScreen(GameScreen::Crafting);
@@ -11213,8 +11632,9 @@ int main(int argc, char** argv)
         // the keeper's bot never joined). It starts at the first connection, so every window has the same players (an empty
         // server's steps are cheaper, and its showers have nobody to land by).
         // (#2735) A server takes the world fingerprint's samples on a worker once the world is built, not in the first join.
+        // (#2824) --host too (inline: 56 s of main thread, -O1 under load); not a bench, whose in-process clients join at once.
         static bool fingerprintWarm = false;
-        if (serverMode && !fingerprintWarm && gameState == 1 && !loading) { fingerprintWarm = true; WorldFingerprint_Warm(world); }
+        if (warmsFingerprint && !fingerprintWarm && gameState == 1 && !loading) { fingerprintWarm = true; WorldFingerprint_Warm(world); }
         static bool soakStarted = false;
         soakStarted = soakStarted || (soakSteps && serverMode && gameState == 1 && !loading && Host_Connections() > 0);
         const bool soaking = soakStarted && gameState == 1 && !loading;
@@ -11294,7 +11714,7 @@ int main(int argc, char** argv)
         if (!paused) gGameClock += frameDt;
         // A spawn or teleport: the loading screen until the terrain there is built (play and tests pause).
         if (player.spawns != seenSpawns) { seenSpawns = player.spawns; SceneTarget_ResetHistory(); if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } } // (#4223 B3) a spawn or teleport: the frames from the old place are not history
-        GpuTimer_CpuMark("bench-logic");
+        GpuTimer_CpuMark("bench-logic"); slowWorldStart = GetTime();
         MainBudget_SetLoading(loading || gameState != 1); // (#2437) overruns count in play only (not loading screens, not menus)
         // Benches that place the camera themselves (shots, tours): take that as the pose the fly-follow carries, or the
         // carry in player.update put the camera back where it was last frame (#298: since 4720ba4 the biome and machine
@@ -11310,7 +11730,6 @@ int main(int argc, char** argv)
         gFrameSimSteps = paused ? -1 : simSteps;
         gFrameDroppedSim = paused ? 0.0 : std::max(0.0, (double)GameFrameTime() - frameDt) + (gSimDropped - simDroppedBefore);
         if (gameState == 1 && gameInput && alive && !loading && !ship.piloted && !Rocket_Boarded() && !player.flyMode) player.look(PlayerInput_Frame().look);
-        if (gameState == 1 && !paused && alive && !loading && !ship.piloted && !Rocket_Boarded()) Animals_LockOnView(world, frameDt); // (#1216) the soft lock-on eases the view
         for (int simStep = 0; simStep < simSteps; ++simStep) {
         const float simDt = SimDt();
         PlayerSession& session = LocalSession(); // single-player: one session (#313); a server steps each one
@@ -11389,6 +11808,8 @@ int main(int argc, char** argv)
                         if (!loading) heldFor = -1.0; // released: this frame's step goes on from here
                     } else heldFor = -1.0;
                 }
+                static DepthTracker depthTracker;
+                if (joinAddr.empty() && (!alive || loading)) depthTracker.Reset(); // (#3770) a load sets position directly without changing spawns; the tracker runs before Survival_Update kills
                 if (alive && !loading) {
                     // Benches drive the player through the same input struct as the keyboard (#312): autoWalk holds W,
                     // autoJump presses Space once.
@@ -11406,6 +11827,27 @@ int main(int argc, char** argv)
                     RenderOriginScope frame(world, player.position);
                     if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_Step(gJoin, world, player, moveIn); // --join: send, predict, reconcile (#327)
                     else if (joinAddr.empty()) player.update(world, moveIn, simDt); // (a client waits for its first state)
+                    if (joinAddr.empty() && !loading && ResearchGate_HasDepthLine()) { // (#3770) depth milestone: once a second, in memory only
+                        static double depthNext = 0.0;
+                        if (GetTime() >= depthNext) {
+                            depthNext = GetTime() + 1.0;
+                            const std::vector<int> targets = ResearchGate_DepthTargets();
+                            if (!targets.empty()) {
+                                bool hasDepth = false; float depth = 0.0f;
+                                if (Planetoid* body = player.nearest) {
+                                    if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                                        const Vector3 p = body->toLocalOf(player.position, world.renderOrigin);
+                                        if (Vector3Length(p) > 0.0f) {
+                                            depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
+                                            hasDepth = true;
+                                        }
+                                    }
+                                }
+                                const int peak = depthTracker.Step(survival.dead, player.flyMode, player.spawns, hasDepth, depth, (float)targets.front());
+                                if (peak >= 0) ResearchGate_MarkDepth(peak);
+                            }
+                        }
+                    }
                     if (benchLoadHold && loadHoldStage == 2 && !world.objects.empty()) {
                         // --test-load-hold (#901): from the first step after the pause menu's Load (its loading screen), 20 s
                         // walking mode where the record put the player (body-local, from the record itself): never 0.5 m under or
@@ -11480,9 +11922,15 @@ int main(int argc, char** argv)
             if (ship.piloted && ship.lastImpact > 12.0f) survival.health -= (ship.lastImpact - 12.0f) * 3.0f; // crash damage
             if (!loading) Survival_Update(world, simDt, PlayerInput_If(gameInput, stepIn));
             if (!loading) inventory.cool(simDt); // hot items cool (#580)
-            // A joined client's inventory mirrors the host's deltas and its slots carry no freshness (freshLeft = -1),
-            // so only the authority (offline or host) may spoil it. (#3802) food ages in sim ticks (60 Hz)
-            if (Net_IsAuthority() && !loading) inventory.spoil((int64_t)(simDt * 60.0 + 0.5));
+            // Only the authority (offline or host) turns food to rot; a joined client's copy just ages in step (#3906),
+            // and the host's deltas say what rotted. (#3802) food ages in sim ticks (60 Hz)
+            if (!loading) {
+                const int64_t spoilTicks = (int64_t)(simDt * 60.0 + 0.5);
+                if (Net_IsAuthority()) {
+                    inventory.spoil(spoilTicks);
+                    Combat_SpoilPiles(spoilTicks); // (#3802) food on the ground ages too
+                } else inventory.ageMirror(spoilTicks);
+            }
             GpuTimer_CpuMark("step: player, survival"); // (#348: the server tick's breakdown; benches and --perf-log)
             // (#2437) MAIN_BUDGET: each system's main-thread budget (mainbudget.h): twice its worst p99 over seven
             // scenarios (planet, idle, flyby, factory, water, creatures, structure site; RTX PC, -O3, 2026-11-29), at least 1 ms.
@@ -11496,6 +11944,7 @@ int main(int argc, char** argv)
             {
             MAIN_BUDGET("factory", 1.0); // the factory's main-thread side: sync, research, magic, blueprints
             Factory::Sync(world);                                // machine layouts in, items out
+            RockTug::Update(world);                               // (#1279) rock tugs tether and anchor Belt rocks
             ResearchLabs_Update(world, SimTime());                // (#1193) labs: steered to their team's queue, their units counted
             ResearchGate_Update();                                // (#1271 L6b) machine recipes the research has not unlocked
             MagicMachines_Update(world, SimTime());               // (#1252) magic: siphons on their nodes, the research table's reach
@@ -11525,6 +11974,11 @@ int main(int argc, char** argv)
         PlayerInput_EndStep();
         SimClock_EndStep();
         }
+        // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
+        if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
+        RequestedSave_Frame(); // (#6244) before S0 submits its next step
+        // (#4176) S0 water round the player, the same way. Nothing without s0world::Enabled().
+        if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
             // a shared pause menu too, or the camera stayed where the menu opened (the player looked frozen while the planet
@@ -11542,8 +11996,8 @@ int main(int argc, char** argv)
                 const std::string id = inventory.offHand().id;
                 if (id.empty()) GameUI_Toast("Your off hand is empty: put food or an oxygen canister there (the inventory, beside you)");
                 else if (Survival_IsFood(id) || Survival_IsUsable(id)) { if (!Survival_UseItem(id) && Survival_IsFood(id)) GameUI_Toast("You're not hungry"); }
-                else if (id == "bucket" || id == "water_bucket") TerrainTool_BucketFromOffHand(world); // (#836) scoop or pour where you aim
-                else if (id == "telescope" && !ship.piloted) { Telescope_SetActive(world, !telescope.active); Audio_Play(Sfx::Build, 0.25f, telescope.active ? 1.6f : 1.3f); } // (#534)
+                else if (id == "bucket" || Fluid::BucketKind(id) >= 0) TerrainTool_BucketFromOffHand(world); // (#836) scoop or pour where you aim
+                else if (id == "telescope" && !ship.piloted) { Telescope_SetActive(world, !telescope.active); Audio_Play(Sfx::Telescope, 0.25f, telescope.active ? 1.6f : 1.3f); } // (#534)
                 else GameUI_Toast(TextFormat("%s uses food, a consumable, a bucket or the telescope from the off hand", PlayerInput_KeyName(PlayerInput_Binding(Act::OffHandUse))));
             }
             // (#3781) RMB beside a visiting caravan opens the barter (part 3 draws the trade UI)
@@ -11553,8 +12007,10 @@ int main(int argc, char** argv)
             if (!loading) ConjuredField_Update(SimTime()); // conjured mana fields expire (#2789; a client has none: the host's edits reach it)
             if (!loading) { PROFILE_SCOPE("gu: Events_Update"); Events_Update(world, frameDt); } // meteor showers (#177)
             if (!loading) { PROFILE_SCOPE("gu: Caravan_Update"); Caravan_Update(world, frameDt); } // caravan visits (#3781)
-            if (!loading && !paused) { PROFILE_SCOPE("gu: Settlers_HostTick"); Settlers_HostTick(world, frameDt); } // settler schedule, host only; not on an idle-paused server (#3776)
-            if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
+            if (!loading && !paused) { PROFILE_SCOPE("gu: Settlers_HostTick"); Settlers_HostTick(world, frameDt); } // settler schedule on the host, a client eases its copies (#5576); not on an idle-paused server (#3776)
+            if (!loading && !paused) { PROFILE_SCOPE("gu: Arrival_HostTick"); Arrival_HostTick(world, frameDt); } // (#3778) survivor, arrivals, settlement needs; host only
+            if (!loading) Arrival_UpdatePrompt(world, ViewEye(world), ViewDir(world), SurvivorUseOpen());
+            if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } else if (!loading) LeyGrid_Scan(world); // --host (#311): answer joins (its own marks: #348)
             // #348 soak window (a host with RAYLIBGAME_SOAK_PLAYERS=N): from when N players are online until one leaves (or
             // RAYLIBGAME_SOAK_SECONDS), the frame work time (mean, p99, max), the per-system CPU breakdown and the traffic per client.
             if (!hostSave.empty() && getenv("RAYLIBGAME_SOAK_PLAYERS")) {
@@ -11616,7 +12072,7 @@ int main(int argc, char** argv)
                 if (ServerShutdown_Requested(&why) && windowKeepAlive) { printf("server: stopping (%s): saving the world...\n", why); windowKeepAlive = false; }
             }
             if (!joinAddr.empty()) { // --join (#341 core): the server's messages; the player starts at its first own state
-                NetClient_Update(gJoin);
+                const double n0 = GetTime(); NetClient_Update(gJoin); slowNet += GetTime() - n0;
                 { // (#920) our skills are the server's: its SkillState replaces ours (the Skills tab, the perks we play with)
                     static int skillStatesSeen = 0;
                     if (gJoin.skillStates != skillStatesSeen) { skillStatesSeen = gJoin.skillStates; LocalSession().skills = gJoin.skills; }
@@ -11627,6 +12083,13 @@ int main(int argc, char** argv)
                 }
                 // (#750, #341) what the others see in our hands, the lamp, the suit colour (sent only when it changes)
                 NetClient_SetLoadout(gJoin, inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(), survival.headlamp, 0);
+                { // (#3916) our swing, for the others' view of our arm and their cue
+                    static HandSwing hands;
+                    const std::string& held = terrainTool.heldTool;
+                    const int kind = Ranged_RmbAims(held) ? 0 : ToolOf(held).type == ToolType::Axe ? 2 : 1;
+                    HandSwing_Step(hands, terrainTool.swings, terrainTool.swingTime, kind, frameDt);
+                    gJoin.action = hands.action; gJoin.actionPhase = hands.phase;
+                }
                 static bool cacheSaved = false; // (#776) the sync done: keep what we now hold for a rejoin, and report
                 if (!cacheSaved && gJoin.syncDoneAt > 0.0) {
                     cacheSaved = true;
@@ -11646,11 +12109,33 @@ int main(int argc, char** argv)
                         printf("join: the player starts at the server's state (session %u)\n", gJoin.welcome.session);
                         if (!gJoin.welcome.motd.empty()) { GameUI_Toast(gJoin.welcome.motd.c_str()); printf("join: motd: %s\n", gJoin.welcome.motd.c_str()); } // (#326)
                     }
+                // (#2708) --test-join barrier: announce readiness as soon as this client is synced and joined, every frame
+                // (not only in the WorldIdle-gated bench block below), so a peer that never idles still announces.
+                if (benchJoin && gJoinSynced && !gJoin.syncing && gJoin.state == NetClient::State::Joined &&
+                    getenv("RAYLIBGAME_JOIN_OTHERS") && atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) > 0) {
+                    static double readyAt = -10.0;
+                    if (GetTime() - readyAt > 2.0) { readyAt = GetTime(); NetClient_SendChat(gJoin, "test_join ready"); }
+                }
                 // Tests (#326): RAYLIBGAME_JOIN_CHAT="line|/command|..." - sent one a second, starting 2 s after the player synced.
                 if (gJoinSynced && gJoin.state == NetClient::State::Joined && getenv("RAYLIBGAME_JOIN_CHAT")) {
                     static double chatT0 = GetTime(); static size_t sentLines = 0;
                     std::vector<std::string> lines; { std::string s = getenv("RAYLIBGAME_JOIN_CHAT"), cur; for (char ch : s) { if (ch == '|') { lines.push_back(cur); cur.clear(); } else cur += ch; } if (!cur.empty()) lines.push_back(cur); }
                     if (sentLines < lines.size() && GetTime() - chatT0 > 2.0 + sentLines) { NetClient_SendChat(gJoin, lines[sentLines]); printf("join: said \"%s\"\n", lines[sentLines].c_str()); ++sentLines; }
+                }
+                // Tests (#3699, tools/test_join_sync.sh): after the join sync, dig strokes the server never saw (a desync), say
+                // /resync (RAYLIBGAME_JOIN_DESYNC=auto: say nothing, the automatic compare must do it), and report the terrain
+                // fingerprint before and after.
+                if (cacheSaved && gJoinSynced && getenv("RAYLIBGAME_JOIN_DESYNC")) {
+                    static double desyncAt = -1.0; static int step = 0;
+                    if (desyncAt < 0.0) desyncAt = GetTime();
+                    if (step == 0 && GetTime() - desyncAt > 2.0) {
+                        NetSync_ScatterStrokes(world, 20, 3699);
+                        printf("join: desynced: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world));
+                        if (strcmp(getenv("RAYLIBGAME_JOIN_DESYNC"), "auto") != 0) NetClient_SendChat(gJoin, "/resync");
+                        desyncAt = GetTime(); step = 1;
+                    } else if (step == 1 && ((gJoin.syncStartedAt > desyncAt && !gJoin.syncing) || GetTime() - desyncAt > 45.0)) { // that compare is over
+                        printf("join: after resync: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world)); step = 2;
+                    }
                 }
                 // (#326) chat: each line as a toast (a chat box comes with #342)
                 while (!gJoin.chat.empty()) {
@@ -11659,6 +12144,7 @@ int main(int argc, char** argv)
                     const std::string line = m.from == 0 ? m.text : (who != gJoin.roster.end() ? who->second : std::string("?")) + ": " + m.text;
                     if (!(m.from == 0 && RuinCache_TakeHostLine(m.text))) GameUI_Toast(line.c_str()); // (#2072) a cache's result: its panel, not toasts
                     printf("chat: %s\n", line.c_str());
+                    UiCue_Play(UiCue_ForChat(m.from, gJoin.welcome.session, m.text)); // (#5256) others' words, invites
                     if (benchNetClaims && m.from == 0) benchChatHeard.push_back(m.text);
                     if (benchJoin && m.from != gJoin.welcome.session && m.text == "test_join ready") benchJoinPeerReady = true; // (#2708)
                     if (m.from == 0 && m.text.rfind("Quest:", 0) == 0) ++gQuestNewsHeard; // (#338) the server's team news
@@ -11686,13 +12172,21 @@ int main(int argc, char** argv)
             static double lastAutosave = GetTime();
             if (!bench && alive && gNetRole != NetRole::Client && hostSave.empty() && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
                 lastAutosave = GetTime();
-                PROFILE_SCOPE("gu: autosave"); if (SaveWorld(world)) GameUI_Toast("Autosaved");
+                PROFILE_SCOPE("gu: autosave"); RequestSaveWorld(world, [](bool ok) { if (ok) GameUI_Toast("Autosaved"); });
             }
             if (bench && lookDown && !ship.piloted) {
                 const Vector3 t = Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up)));
                 player.forward = Vector3Normalize(Vector3Subtract(Vector3Scale(Vector3Normalize(t), 0.8f), player.up)); // ~50 deg down
             }
-            if (!ship.piloted && !Rocket_Boarded()) { if (!gScenarioCamera) player.applyToCamera(world); Combat_ShakeCamera(world, LocalSession(), settings.reduceMotion); } // hit shake (#165); a scenario's own camera (#1105)
+            if (!ship.piloted && !Rocket_Boarded()) {
+                if (!gScenarioCamera) player.applyToCamera(world);
+                // (#1216) the soft lock-on eases the view; (#1712) after the camera is placed, so it aims from this frame's eye
+                if (gameState == 1 && !paused && alive && !loading) {
+                    Animals_LockOnView(world, frameDt);
+                    if (!gScenarioCamera && !player.flyMode) world.camera.target = Vector3Add(world.camera.position, player.forward);
+                }
+                Combat_ShakeCamera(world, LocalSession(), settings.reduceMotion); // hit shake (#165); a scenario's own camera (#1105)
+            }
             else if (Rocket_Boarded()) Rocket_View(world, PlayerInput_If(gameInput && alive, PlayerInput_Frame()), SimAlpha());
             if (bench && benchTelescope > 0.0f && !ship.piloted) AimAtTelescopeTarget(world); // after the camera is placed (#1337)
             { MAIN_BUDGET("machines", 1.0); Machine_Update(world, PlayerInput_If(gameInput && alive && !ship.piloted, PlayerInput_Frame())); } // after the camera: aims with this frame's view (#285, as #222)
@@ -12621,8 +13115,8 @@ int main(int argc, char** argv)
                 TakeScreenshot("bench_structures.png");
                 int items = 0;
                 const int full = Structures_TestCheck(*p, items);
-                const bool ok = built && full == Structures_SetCount() && items > 0;
-                printf("bench: structures: %d of %d chests hold loot (%d items): %s\n", full, Structures_SetCount(), items, ok ? "PASS" : "FAIL");
+                const bool ok = built && full == Structures_ChestSetCount() && items > 0;
+                printf("bench: structures: %d of %d chests hold loot (%d items): %s\n", full, Structures_ChestSetCount(), items, ok ? "PASS" : "FAIL");
                 // Then the world's own placement: walk up to the nearest natural site (100 m short of it) and let it build.
                 const Vector3 me = p->toLocalOf(player.position, world.renderOrigin);
                 static Vector3 siteAt{};
@@ -13216,7 +13710,9 @@ int main(int argc, char** argv)
         // bob digs once more mid-sync, and erin joins after him holding the same world (fetching nothing). Checks: dave got
         // every entry, each with its hash right; the transfer kept to the byte rate (RAYLIBGAME_SYNC_KBPS); bob's live dig
         // reached dave only after his sync was done (held, then applied); erin wanted nothing.
-        if (benchNetSync && gameState == 1 && !loading && WorldIdle()) {
+        // The clients live in this process: once one is connecting they are pumped every frame, idle world or not (the
+        // 3000 strokes remesh for over a minute, and a client that isn't pumped never says Hello and is dropped).
+        if (benchNetSync && gameState == 1 && !loading) {
             static NetClient bob, dave, erin;
             static Player bobSelf;
             static bool synced = false;
@@ -13225,9 +13721,10 @@ int main(int argc, char** argv)
             static double t0 = 0.0, syncedAt = 0.0;
             static uint64_t bytes0 = 0, bytesDave = 0;
             static double worstFrame = 0.0; // the server's longest frame while dave syncs (the index, compressing, installing)
+            static double worstFrameAll = 0.0; // the server's longest frame over the whole sync window, busy frames included
             static int strokes = 0;
             if (!Host_Listening()) { printf("bench: net sync: needs --host with ENABLE_GNS -> SKIP\n"); benchNetSync = false; }
-            else {
+            else if (phase > 0 || WorldIdle()) {
                 const char* addr = TextFormat("127.0.0.1:%d", hostPort);
                 NetClient_Update(bob); NetClient_Update(dave); NetClient_Update(erin);
                 if (!synced && bob.state == NetClient::State::Joined && bob.haveOwn)
@@ -13237,7 +13734,8 @@ int main(int argc, char** argv)
                         synced = true; stepped = SimTick(); syncedAt = GetTime();
                     }
                 if (synced) for (; stepped < SimTick(); ++stepped) { PlayerInput idle; NetClient_Step(bob, world, bobSelf, idle); }
-                if (phase == 2 || phase == 3) worstFrame = std::max(worstFrame, (double)GetFrameTime());
+                if ((phase == 2 || phase == 3) && WorldIdle()) worstFrame = std::max(worstFrame, (double)GetFrameTime());
+                if (phase == 2 || phase == 3) worstFrameAll = std::max(worstFrameAll, (double)GetFrameTime());
                 if (phase == 0) {
                     // The world's edits: strokes scattered over 600 m around the start (every few regions), and a plot.
                     Planetoid* p = nullptr;
@@ -13265,10 +13763,10 @@ int main(int argc, char** argv)
                         NetClient_Connect(bob, addr, "bob");
                         phase = 1; t0 = GetTime();
                     }
-                } else if (phase == 1 && synced && !bob.syncing && GetTime() - syncedAt > 1.0) {
+                } else if (phase == 1 && synced && !bob.syncing && GetTime() - syncedAt > 1.0 && WorldIdle()) { // (dave syncs from a settled world)
                     bytes0 = Host_SyncBytesSent();
                     dave.syncAssumeEmpty = true; // nothing cached: everything comes over
-                    NetClient_SetLoadout(bob, "stone_pickaxe", false, 0); // (his dig mid-sync must be one the server takes)
+                    NetClient_SetLoadout(bob, "", false, 0); // bare hands: his inventory has no tool
                     NetClient_Connect(dave, addr, "dave");
                     phase = 2; t0 = GetTime();
                 } else if (phase == 2 && dave.state == NetClient::State::Joined && dave.syncing && dave.syncEntriesDone > 0) {
@@ -13278,7 +13776,11 @@ int main(int argc, char** argv)
                         if (Planetoid* b = Planetoid::findNet(bid)) {
                             const Vector3 up = Vector3Normalize(feet.toFloat());
                             const Vector3 hit = Vector3Subtract(feet.toFloat(), Vector3Scale(up, 0.05f));
-                            NetClient_RequestEdit(bob, NetEditKind::Dig, *b, hit, Vector3Subtract(hit, Vector3Scale(up, 0.2f)), 0.4f, "");
+                            // (the bare hands' own radius: the server refuses a stroke its tool doesn't make, and dave holds nothing)
+                            const VoxelMaterial m = b->materialAt(hit, b->field->normal(hit, b->edits.get()));
+                            float r = DigRuleFor(ToolSpec{}, m, TerrainTool_ItemAt(*b, hit, (int)m)).radius / b->scale;
+                            if (r <= 0.0f) r = DigRuleFor(ToolSpec{}, VoxelMaterial::Regolith, nullptr).radius / b->scale;
+                            NetClient_RequestEdit(bob, NetEditKind::Dig, *b, hit, Vector3Subtract(hit, Vector3Scale(up, 0.5f * r)), r, "");
                         }
                     phase = 3;
                 } else if (phase == 3 && dave.state == NetClient::State::Joined && !dave.syncing && GetTime() - dave.syncDoneAt > 1.0) {
@@ -13298,14 +13800,14 @@ int main(int argc, char** argv)
                     const bool ok = all && hashes && bounded && held && resumed && noRefusedSends;
                     printf("bench: net sync (#776, 100 ms round trip, 2%% loss): %d strokes and a plot on the server; dave (nothing cached) got %d of %zu entries, %.2f MB in %.2f s "
                            "(%.0f kB/s; the budget allows %.0f: at least %.2f s), hashes right %d; bob's dig mid-sync held %d, applied after %d; "
-                           "erin (same world) wanted %d entries, %llu bytes; reliable sends refused %d; the server's longest frame during it %.0f ms -> %s\n",
+                           "erin (same world) wanted %d entries, %llu bytes; reliable sends refused %d; the server's longest frame during it %.0f ms, over the whole sync %.0f ms -> %s\n",
                            strokes, dave.syncEntriesDone, dave.syncIndex.size(), dave.syncBytes / 1048576.0, took, took > 0 ? dave.syncBytes / 1024.0 / took : 0.0, rate / 1024.0, floor,
-                           (int)hashes, dave.syncQueued, dave.editsSeen, erin.syncEntriesWanted, (unsigned long long)erin.syncBytes, Net_ReliableSendFailures(), worstFrame * 1000.0, ok ? "PASS" : "FAIL");
+                           (int)hashes, dave.syncQueued, dave.editsSeen, erin.syncEntriesWanted, (unsigned long long)erin.syncBytes, Net_ReliableSendFailures(), worstFrame * 1000.0, worstFrameAll * 1000.0, ok ? "PASS" : "FAIL");
                     NetClient_Disconnect(bob); NetClient_Disconnect(dave); NetClient_Disconnect(erin);
                     Net_SetFakeConditions(0, 0.0f);
                     benchNetSync = false;
                 }
-                if (phase >= 1 && phase < 4 && GetTime() - t0 > 90.0) {
+                if (phase >= 1 && phase < 4 && GetTime() - t0 > (phase == 1 ? 600.0 : 90.0)) { // (phase 1 includes the remesh)
                     printf("bench: net sync: stuck in phase %d (dave %s, syncing %d, %d of %d entries) -> FAIL\n", phase, NetClient_StateName(dave.state), (int)dave.syncing, dave.syncEntriesDone, dave.syncEntriesWanted);
                     benchNetSync = false;
                 }
@@ -13764,10 +14266,181 @@ int main(int argc, char** argv)
         // --test-join (with --join; tools/test_join.sh runs the host and two clients as separate processes): the client side.
         // Once the server's world has streamed in: the fingerprint matches the Welcome's, the player started at the server's
         // state, walks 8 s predicting itself (error at each acknowledged input < 0.5 m, at most 1 correction in 10 states),
-        // and its world clock follows the server's (|estimate - ours| < 0.1 s). RAYLIBGAME_JOIN_OTHERS=N: also sees N other
+        // and its world clock follows the server's (|estimate - ours| < 0.1 s, within 10 s of the report coming due). RAYLIBGAME_JOIN_OTHERS=N: also sees N other
         // players, at least one of them moving (another client walking).
         // Starts in an idle world (after the world's edits are in, #776), then runs every frame (#2261): the walk streams the
         // world in, so a gate on idle every frame never stopped the walk nor reported (the runner's clients hung to the host's end).
+        // --test-contraption (#5967, with --host): place a piston row and a bearing row on the first Planetoid, feed
+        // both chests, then watch the drives move and land.
+        // Not gated on WorldIdle(): on a loaded box the host's world was idle in none of its frames, so nothing was ever placed.
+        if (benchContraption && gameState == 1 && !loading && Host_Listening()) {
+            static bool placed = false;
+            static bool skipLogged = false;
+            static std::map<std::pair<uint64_t, std::pair<uint32_t, int>>, std::array<int, 3>> lastSeen; // (netId, plot, anchor) -> (state, progress, moved)
+            static std::map<std::pair<uint64_t, std::pair<uint32_t, int>>, bool> landedSeen;
+            static uint32_t finalPlot = 0;
+            // The drives wait for bob to be synced. The second client's sync reverses the piston; the bearing turns on for
+            // 45 s of sim time after it, so that client joins while a load is moving and then sees it land.
+            static long long secondSync = -1;
+            static int contraptionPistonWay = 0, contraptionBearingMilli = 0;
+            if (secondSync < 0 && Host_SyncsDone() >= 2) { secondSync = SimTick(); printf("contraption: host second client synced\n"); }
+            const bool bearingStop = secondSync >= 0 && SimTick() - secondSync >= 45 * 60;
+            Planetoid* body = nullptr;
+            for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p) { body = p; break; }
+            if (!placed && body && !body->plots) body->plots = std::make_unique<PlotSet>(); // plots is null until the first part is placed
+            if (!placed && body && body->plots && body->field) {
+                const auto* pf = dynamic_cast<const PlanetField*>(body->field.get());
+                if (!pf && !skipLogged) { printf("contraption: host skip: no body or PlanetField\n"); skipLogged = true; }
+                if (pf) {
+                    const Vector3 dir = Vector3Normalize({ 1, 0.3f, 0 });
+                    Plot* plot = body->plots->plotFor(Vector3Scale(dir, pf->radius + pf->elevation(dir) + 0.05f), 0.0f, true);
+                    if (!plot && !skipLogged) { printf("contraption: host skip: plotFor returned no plot\n"); skipLogged = true; }
+                    if (plot) {
+                        // Direct place calls are not broadcast, so each placed part is broadcast explicitly (first part sends NewPlot).
+                        const int pistonIdx = plot->place({ PartType::Piston, { 0, 4, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+                        if (pistonIdx < 0) printf("contraption: host place failed piston\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[pistonIdx], pistonIdx == 0);
+                        const int kiln1 = plot->place(RotationPlot_PartAt(PartType::Kiln, { 1, 4, 0 }, 0));
+                        if (kiln1 < 0) printf("contraption: host place failed kiln\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[kiln1], kiln1 == 0);
+                        const int chest1 = plot->place(RotationPlot_PartAt(PartType::Chest, { 3, 4, 0 }, 0));
+                        if (chest1 < 0) printf("contraption: host place failed chest\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[chest1], chest1 == 0);
+                        const int bearingIdx = plot->place(RotationPlot_PartAt(PartType::Bearing, { 0, 8, 0 }, RotationPlot_OrientFor({ 0, 1, 0 }))) /* turned footprint: by cell */;
+                        if (bearingIdx < 0) printf("contraption: host place failed bearing\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[bearingIdx], bearingIdx == 0);
+                        const int kiln2 = plot->place(RotationPlot_PartAt(PartType::Kiln, { 0, 9, 0 }, 0));
+                        if (kiln2 < 0) printf("contraption: host place failed kiln\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[kiln2], kiln2 == 0);
+                        const int chest2 = plot->place(RotationPlot_PartAt(PartType::Chest, { 2, 9, 0 }, 0));
+                        if (chest2 < 0) printf("contraption: host place failed chest\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[chest2], chest2 == 0);
+                        if (chest1 >= 0) Factory::Insert(body->id, plot->id, chest1, "iron_ingot", 40);
+                        if (chest2 >= 0) Factory::Insert(body->id, plot->id, chest2, "iron_ingot", 40);
+                        gContraptionSpeed = [plot](uint64_t, uint32_t, int drive, int& milli) {
+                            RotationPartMsg m; // a drive's own shaft axis may point either way along the plot's
+                            const bool ok = drive >= 0 && drive < (int)plot->parts.size() && RotationPlot_Describe(plot->parts[drive], drive, m);
+                            const bool piston = drive >= 0 && drive < (int)plot->parts.size() && plot->parts[drive].type == PartType::Piston;
+                            milli = (piston ? 750 * contraptionPistonWay : contraptionBearingMilli) * (ok ? m.axisSign : 1); // milli-RPM
+                            return true;
+                        };
+                        // Assemble both drives on the host: no joined player is within kMachineReach=8 m of a plot at radius+elevation.
+                        if (pistonIdx >= 0) {
+                            Contraption c; const char* why = nullptr;
+                            if (Contraption_Assemble(*plot, body->netId, pistonIdx, c, &why)) printf("contraption: host assemble piston ok\n");
+                            else printf("contraption: host assemble piston refused %s\n", why ? why : "no reason");
+                        }
+                        if (bearingIdx >= 0) {
+                            Contraption c; const char* why = nullptr;
+                            if (Contraption_Assemble(*plot, body->netId, bearingIdx, c, &why)) printf("contraption: host assemble bearing ok\n");
+                            else printf("contraption: host assemble bearing refused %s\n", why ? why : "no reason");
+                        }
+                        placed = true; finalPlot = plot->id;
+                    }
+                }
+            } else if (!placed && (!body || !body->field) && !skipLogged) {
+                printf("contraption: host skip: no body or PlanetField\n"); skipLogged = true;
+            }
+            // bob (session 1) is put behind the piston, within reach of both drives: his removal must be refused for the load, not for distance.
+            static bool bobMoved = false;
+            if (placed && !bobMoved && Host_SyncsDone() >= 1 && body && body->plots) for (auto& pl : body->plots->plots) if (pl->id == finalPlot) {
+                const Vector3 at = pl->toBody({ -2.0f, 0.5f, -2.0f });
+                printf("contraption: host moved bob to the drives %d\n", (int)Host_TeleportPlayer(world, 1, body->netId, { at.x, at.y, at.z }, false));
+                bobMoved = true;
+            }
+            if (placed) {
+                contraptionPistonWay = Host_SyncsDone() < 1 ? 0 : (secondSync < 0 ? 1 : -1);
+                contraptionBearingMilli = Host_SyncsDone() < 1 || bearingStop ? 0 : 750;
+                for (const Contraption& c : Contraption_All()) {
+                    const auto key = std::make_pair(c.netId, std::make_pair(c.plotId, c.anchor));
+                    const int moved = (c.state != kContraptionIdle || c.progress != 0 || !c.parts.empty()) ? 1 : 0;
+                    auto it = lastSeen.find(key);
+                    if (it == lastSeen.end() || it->second != std::array<int, 3>{ c.state, c.progress, moved }) {
+                        const bool landed = c.state == kContraptionIdle && it != lastSeen.end() && it->second[2];
+                        if (landed) landedSeen[key] = true;
+                        printf("contraption: host body %llu plot %u anchor %d state %d progress %d landed %d (%s)\n",
+                               (unsigned long long)c.netId, c.plotId, c.anchor, c.state, c.progress, (int)landed, c.said ? c.said : "");
+                        lastSeen[key] = { c.state, c.progress, moved };
+                    }
+                }
+                bool allIdle = bearingStop && landedSeen.size() >= 2;
+                for (const auto& kv : lastSeen) if (kv.second[0] != kContraptionIdle) allIdle = false;
+                if (allIdle) {
+                    Planetoid* bd = nullptr;
+                    for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p) { bd = p; break; }
+                    int pistonAt = -1, bearingAt = -1; // part indices
+                    if (bd && bd->plots) for (auto& pl : bd->plots->plots) if (pl->id == finalPlot) {
+                        for (int i = 0; i < (int)pl->parts.size(); ++i) {
+                            if (pl->parts[i].type == PartType::Piston && pistonAt < 0) pistonAt = i;
+                            if (pl->parts[i].type == PartType::Bearing && bearingAt < 0) bearingAt = i;
+                            printf("contraption: host part %d type %d\n", i, (int)pl->parts[i].type);
+                        }
+                    }
+                    printf("contraption: host final plot %u piston %d bearing %d\n", finalPlot, pistonAt, bearingAt);
+                    gContraptionSpeed = nullptr;
+                    benchContraption = false;
+                }
+            }
+        }
+        // --test-contraption (#5967, with --join): the host assembles both drives; clients only observe (carol) or attempt removal (bob).
+        if (benchContraption && !joinAddr.empty()) gJoin.keepContraptionLog = true; // from the start: a lift sent during the join sync counts
+        if (benchContraption && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing) {
+            static size_t logIdx = 0;
+            static bool removalTried = false, announced = false, skipNoBody = false, skipNoPlot = false;
+            static std::map<int, bool> landedLast; // anchor -> its latest message was a landing
+            static int lastPartsRefused = -1; static uint32_t lastPartRefusedWhy = 0;
+            static bool refusalBaseline = false;
+            const bool observeOnly = (joinName == "carol");
+            if (!announced) {
+                printf("contraption: client: drives assembled by host; %s\n", observeOnly ? "observing only" : "removal attempt only");
+                announced = true;
+            }
+            if (!refusalBaseline) {
+                // Baseline on first frame: pre-existing refusals are not this bench's, so print nothing.
+                lastPartsRefused = gJoin.partsRefused; lastPartRefusedWhy = gJoin.partRefusedWhy; refusalBaseline = true;
+            }
+            Planetoid* body = player.nearest;
+            Plot* plot = nullptr; int pistonIndex = -1, bearingIndex = -1;
+            if (body && body->plots) for (auto& pl : body->plots->plots) {
+                for (int i = 0; i < (int)pl->parts.size(); ++i) {
+                    if (pl->parts[i].type == PartType::Piston && pistonIndex < 0) { pistonIndex = i; plot = pl.get(); }
+                    if (pl->parts[i].type == PartType::Bearing && bearingIndex < 0) { bearingIndex = i; if (!plot) plot = pl.get(); }
+                }
+                if (pistonIndex >= 0 && bearingIndex >= 0) break;
+            }
+            if (!body && !skipNoBody) { printf("contraption: client skip: no nearest body\n"); skipNoBody = true; }
+            if (body && !plot && !skipNoPlot) { printf("contraption: client skip: no piston/bearing plot found\n"); skipNoPlot = true; }
+            for (; logIdx < gJoin.contraptionLog.size(); ++logIdx) {
+                const MsgContraption& m = gJoin.contraptionLog[logIdx];
+                const bool landed = m.landed != 0;
+                landedLast[(int)m.anchor] = landed;
+                printf("contraption: client body %llu plot %u anchor %d progress %d landed %d parts %d\n",
+                       (unsigned long long)m.body, m.plot, (int)m.anchor, (int)m.progress, (int)landed, (int)m.parts.size());
+            }
+            if (body && plot && !observeOnly) {
+                // The bearing: it turns until the second client is in, so it is certainly holding its load.
+                bool bearingMoving = false;
+                for (const MsgContraption& m : gJoin.contraptionLog) if ((int)m.anchor == bearingIndex) bearingMoving = m.landed == 0 && m.progress > 0;
+                if (bearingIndex >= 0 && bearingMoving && !removalTried) {
+                    NetClient_RequestPart(gJoin, *body, plot, {}, plot->parts[bearingIndex], true, bearingIndex);
+                    printf("contraption: client removal sent\n");
+                    removalTried = true;
+                }
+            }
+            if (refusalBaseline && gJoin.partsRefused > lastPartsRefused) {
+                printf("contraption: client removal refused %d why %u\n", gJoin.partsRefused, gJoin.partRefusedWhy);
+                lastPartsRefused = gJoin.partsRefused; lastPartRefusedWhy = gJoin.partRefusedWhy;
+            }
+            // Final once the bearing (which stops last) has landed and nothing is still moving.
+            bool allLanded = bearingIndex >= 0 && landedLast.count(bearingIndex);
+            for (const auto& kv : landedLast) allLanded = allLanded && kv.second;
+            if (allLanded && plot) {
+                printf("contraption: client final plot %u\n", plot->id);
+                for (int i = 0; i < (int)plot->parts.size(); ++i)
+                    printf("contraption: client part %d type %d\n", i, (int)plot->parts[i].type);
+                benchContraption = false;
+            }
+        }
         if (benchJoin && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing && (benchJoinPhase > 0 || WorldIdle())) {
             static double jt0 = 0.0; static DVec3 start{}; static bool fpOk = false, warmed = false;
             static std::map<uint32_t, std::pair<DVec3, double>> seen; // session -> first view, farthest moved
@@ -13780,13 +14453,12 @@ int main(int argc, char** argv)
                 if (it == seen.end()) seen[kv.first] = { v, 0.0 };
                 else it->second.second = std::max(it->second.second, (v - it->second.first).length());
             }
-            // (#797, #2708) With another test client wanted: each says "ready" once its world is in (every 2 s, on into its walk, for one
-            // that is later) and walks when it has heard the other, so neither walk is over before the other can see it. 150 s cap.
-            static double readyAt = -10.0;
+            // (#797, #2708) With another test client wanted, walk only once the other has announced itself ready
+            // (announced above, every 2 s, once synced), so neither walk is over before the other can see it. 150 s cap:
+            // past it the walk proceeds and the others-moved check below fails by name.
             const bool wantPeer = getenv("RAYLIBGAME_JOIN_OTHERS") && atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) > 0;
-            if (wantPeer && gJoin.state == NetClient::State::Joined && GetTime() - readyAt > 2.0) { readyAt = GetTime(); NetClient_SendChat(gJoin, "test_join ready"); }
             if (benchJoinPhase == 0) {
-                if (wantPeer && !benchJoinPeerReady && GetTime() - phase0At < 150.0) { /* (#2708) wait for the other client */ }
+                if (!TestJoin_ShouldStart(wantPeer, benchJoinPeerReady, GetTime() - phase0At, 150.0)) { /* (#2708) wait for the other client */ }
                 else {
                     fpOk = WorldFingerprint(world) == gJoin.welcome.fingerprint;
                     if (b) start = b->toLocalD(player.position);
@@ -13803,6 +14475,13 @@ int main(int argc, char** argv)
                 }
                 // RAYLIBGAME_JOIN_LINGER=S: stay connected S more seconds after the walk, watching (another client may walk later).
                 static double walked = -1.0;
+                // (#2708) Frame time this client dropped since the walk started (its world clock does not advance for it).
+                static double clockDropped = 0.0; clockDropped += gFrameDroppedSim;
+                // Test (#2708): RAYLIBGAME_JOIN_STALL=S stalls this client once for S seconds, 2 s before its report is due.
+                static bool stalled = false;
+                if (const char* s = getenv("RAYLIBGAME_JOIN_STALL"); s && !stalled && GetTime() - jt0 > 8.0 + (getenv("RAYLIBGAME_JOIN_LINGER") ? atof(getenv("RAYLIBGAME_JOIN_LINGER")) : 0.0) - atof(s) - 2.0) {
+                    stalled = true; printf("join: test hook: stalling %s s\n", s); WaitTime(atof(s));
+                }
                 if (walked < 0.0 && GetTime() - jt0 > 8.0) { player.autoWalk = false; walked = b ? (b->toLocalD(player.position) - start).length() * b->scale : 0.0; }
                 const double linger = getenv("RAYLIBGAME_JOIN_LINGER") ? atof(getenv("RAYLIBGAME_JOIN_LINGER")) : 0.0;
                 // RAYLIBGAME_JOIN_SHOT=<file>: before reporting, turn to the nearest other player and take a screenshot (its avatar
@@ -13836,22 +14515,29 @@ int main(int argc, char** argv)
                         if (!m.you && !m.online && m.lastSeen > 0) teamLastSeen = m.lastSeen;
                     }
                 }
-                if (walked >= 0.0 && GetTime() - jt0 > 8.0 + linger && (!shotPath || shotFrames >= 30 || !b)) {
+                // (#2708) The report is due here; it waits up to 10 s more for the clock and the creature. A stall leaves the client's
+                // clock behind (dropped frame time) until the next pong snaps it or 10% slewing closes it, and the host fells the
+                // creature about 14 s into the walk, after alice (lingering 5 s) was due to leave.
+                const bool due = walked >= 0.0 && GetTime() - jt0 > 8.0 + linger && (!shotPath || shotFrames >= 30 || !b);
+                static double dueAt = -1.0; if (due && dueAt < 0.0) dueAt = GetTime();
+                const bool clockOk = gJoin.pongs >= 3 && fabs(gJoin.clockError) < 0.1 && fabs(WorldTime_Pending()) < 0.1;
+                const bool wantCreature = getenv("RAYLIBGAME_JOIN_CREATURE") && getenv("RAYLIBGAME_JOIN_CREATURE")[0] == '1';
+                if (due && ((clockOk && (!wantCreature || creatureGone)) || GetTime() - dueAt > 10.0)) {
                     const bool teamOk = !wantTeam || (teamTogether && teamOtherDist > 0.0 && (joinName != "bob" || teamLastSeen > 0));
                     if (wantTeam)
                         printf("join: team (%s): together %d, the other member seen %.1f m away, last seen %u s%s -> %s\n", joinName.c_str(), (int)teamTogether,
                                teamOtherDist, teamLastSeen, joinName == "bob" ? "" : " (not checked: alice leaves first)", teamOk ? "ok" : "FAIL");
                     const int wantOthers = getenv("RAYLIBGAME_JOIN_OTHERS") ? atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) : 0;
                     double othersMoved = 0.0; for (const auto& kv : seen) othersMoved = std::max(othersMoved, kv.second.second);
-                    const bool clockOk = gJoin.pongs >= 3 && fabs(gJoin.clockError) < 0.1 && fabs(WorldTime_Pending()) < 0.1;
                     const bool moveOk = walked > 15.0 && gJoin.states > 80 && (gJoin.worstError < 0.5 || gJoin.corrections == 1) && gJoin.corrections * 10 <= gJoin.states; // (#797) a slow host places a join's spawn late: one big correction is that placement, more than one still fails
                     const bool othersOk = (int)seen.size() >= wantOthers && (wantOthers == 0 || othersMoved > 5.0);
-                    const bool wantCreature = getenv("RAYLIBGAME_JOIN_CREATURE") && getenv("RAYLIBGAME_JOIN_CREATURE")[0] == '1';
                     const bool creatureOk = !wantCreature || (creatureNet && creatureGone && creatureMin < creatureFirst && gJoin.creatureFxMsgs > 0); // (#1343, #1364: its calls and telegraphs reached us)
                     if (wantCreature)
                         printf("join: creature (%s): saw %d, health %.0f -> %.0f before it fell, fell %d, hits taken %.1f, creature fx messages %d -> %s\n", joinName.c_str(),
                                creatureNet ? 1 : 0, creatureFirst, creatureMin < 1e8f ? creatureMin : -1.0f, (int)creatureGone, survival.hitDamageTaken, gJoin.creatureFxMsgs, creatureOk ? "ok" : "FAIL");
                     const bool ok = fpOk && clockOk && moveOk && othersOk && creatureOk && teamOk;
+                    printf("join: clock (%s): %.2f s of frame time dropped since the walk started; %d pongs, %d used; worst error %.0f ms; waited %.1f s past the report's due time\n",
+                           joinName.c_str(), clockDropped, gJoin.pongs, gJoin.clockPongs, gJoin.worstClockError * 1000.0, GetTime() - dueAt);
                     // (#2261) On stdout for tools/test_join.sh: the [Erosion] lines go to log.txt, which the clients share.
                     printf("join: erosion bake (%s): %s\n", joinName.c_str(), ErosionBakeCount() > 0 ? "baked the planet" : "loaded the cache");
                     printf("bench: join (%s, session %u): world fingerprint matches %d; walked %.1f m, %d own states, prediction off by %.3f m at worst, %d corrections; "
@@ -13939,7 +14625,7 @@ int main(int argc, char** argv)
                 if (ph == 7 && helloTest) silentGone = silentConn[0] && silentConn[1] && !Net_IsConnected(silentConn[0]) && !Net_IsConnected(silentConn[1]) && Host_SilentDropped() - silentBase >= 2;
                 if (ph == 6) {
                     NetClient_Connect(badName, addr, "bad\nname"); NetClient_Connect(upper, addr, "ALICE");
-                    NetClient_SendChat(alice, "hi\nthere");
+                    { NetWriter w; NetWrite(w, MsgChat{ 0, "hi\nthere" }); Net_Send(alice.conn, w.bytes.data(), (uint32_t)w.bytes.size(), true); } // (#3105) raw, unclean: bypasses NetClient_SendChat's cleaning so the host's CleanChat is what eve's "hi there" check covers
                     if (capTest) for (int i = 0; i < 8; ++i) { extras.push_back(std::make_unique<NetClient>()); NetClient_Connect(*extras.back(), addr, "x" + std::to_string(i)); }
                     ph = 7; t0 = GetTime();
                 } else if (ph == 7) {
@@ -14155,18 +14841,25 @@ int main(int argc, char** argv)
         }
         // --test-teams (#604, with --host <save>): alice, bob and carol join over loopback (clients in this process); alice
         // invites bob, bob sees it and accepts; both hear a team of two (bob online, with his health); bob's team chat reaches
-        // alice, not carol; carol (not the owner, another team) can't kick; alice kicks bob: a team of one again.
+        // alice, not carol, a listed word in it masked (#3105), and unmasked with the filter off; carol (not the owner, another team) can't kick; alice kicks bob: a team of one again.
         // (#1921) Built without ENABLE_GNS the host never listens: SKIP rather than wait for it until the timeout.
         if (benchTeams && gameState == 1 && !loading && WorldIdle() && !Net_Available()) { printf("bench: teams: built without ENABLE_GNS -> SKIP\n"); benchTeams = false; }
         if (benchTeams && gameState == 1 && !loading && WorldIdle() && Host_Listening()) {
             static NetClient alice, bob, carol;
             static int step = 0;
             static double t0 = -1.0, stepAt = 0.0;
-            static bool invited = false, bobsKept = false, together = false, healthSeen = false, chatToTeam = false, chatNotOthers = true, carolRefused = false, kicked = false;
+            static bool invited = false, bobsKept = false, together = false, healthSeen = false, chatToTeam = false, chatNotOthers = true, masked = false, unmasked = false, carolRefused = false, kicked = false;
             if (t0 < 0.0) t0 = GetTime();
             const char* addr = TextFormat("127.0.0.1:%d", hostPort);
             for (NetClient* c : { &alice, &bob, &carol }) NetClient_Update(*c);
             auto said = [](const NetClient& c, const char* text) { for (const MsgChat& m : c.chat) if (m.text.find(text) != std::string::npos) return true; return false; };
+            // (#5822) On a loaded machine one host frame can outlast the connect, silence and Hello limits, and these clients can't
+            // run while it blocks: while still joining, a closed one joins again. The waits below end as soon as they're met.
+            if (step == 1) for (auto [c, name] : { std::pair{ &alice, "alice" }, std::pair{ &bob, "bob" }, std::pair{ &carol, "carol" } })
+                if (c->state == NetClient::State::Closed || c->state == NetClient::State::Rejected) {
+                    printf("bench: team test: %s's connection closed, joining again\n", name);
+                    NetClient_Disconnect(*c); *c = NetClient{}; NetClient_Connect(*c, addr, name);
+                }
             if (step == 0) { NetClient_Connect(alice, addr, "alice"); NetClient_Connect(bob, addr, "bob"); NetClient_Connect(carol, addr, "carol"); step = 1; }
             else if (step == 1 && alice.state == NetClient::State::Joined && bob.state == NetClient::State::Joined && carol.state == NetClient::State::Joined && bob.teamMsgs > 0) {
                 NetClient_SendChat(alice, "/team invite bob"); step = 2;
@@ -14179,23 +14872,31 @@ int main(int argc, char** argv)
                 bobsKept = TeamQuests_Book(Teams_Of(PlayerId_FromName("alice"))).treeDone.count("e0f") > 0;
                 for (const auto& m : alice.team.members) if (m.name == "bob") healthSeen = m.online && m.health > 0.0f;
                 NetClient_SendChat(bob, "/t hello team"); stepAt = GetTime(); step = 4;
-            } else if (step == 4 && (said(alice, "[team] bob: hello team") || GetTime() - stepAt > 3.0)) {
+            } else if (step == 4 && (said(alice, "[team] bob: hello team") || GetTime() - stepAt > 30.0)) {
                 chatToTeam = said(alice, "[team] bob: hello team"); chatNotOthers = !said(carol, "hello team");
+                NetClient_SendChat(bob, "/t shit happens"); stepAt = GetTime(); step = 41; // (#3105) a listed word
+            } else if (step == 41 && (said(alice, "happens") || GetTime() - stepAt > 30.0)) {
+                masked = said(alice, "[team] bob: **** happens");
+                TextSafe_SetFilter(false); NetClient_SendChat(bob, "/t shit again"); stepAt = GetTime(); step = 42;
+            } else if (step == 42 && (said(alice, "again") || GetTime() - stepAt > 30.0)) {
+                unmasked = said(alice, "[team] bob: shit again");
+                TextSafe_SetFilter(true);
                 NetClient_SendChat(carol, "/team kick bob"); stepAt = GetTime(); step = 5;
-            } else if (step == 5 && (said(carol, "isn't in your team") || GetTime() - stepAt > 3.0)) {
+            } else if (step == 5 && (said(carol, "isn't in your team") || GetTime() - stepAt > 30.0)) {
                 carolRefused = said(carol, "isn't in your team") && bob.team.members.size() == 2; // (carol owns her own team of one: bob isn't in it)
                 NetClient_SendChat(alice, "/team kick bob"); stepAt = GetTime(); step = 6;
-            } else if (step == 6 && ((bob.team.members.size() == 1 && alice.team.members.size() == 1) || GetTime() - stepAt > 4.0)) {
+            } else if (step == 6 && ((bob.team.members.size() == 1 && alice.team.members.size() == 1) || GetTime() - stepAt > 30.0)) {
                 kicked = bob.team.members.size() == 1 && alice.team.members.size() == 1 && bob.team.team != alice.team.team &&
                          Teams_Of(PlayerId_FromName("bob")) != Teams_Of(PlayerId_FromName("alice")) &&
                          TeamQuests_Book(Teams_Of(PlayerId_FromName("bob"))).treeDone.count("e0f") > 0; // (a team of one with a copy of the progress)
                 step = 7;
             }
-            if (step == 7 || GetTime() - t0 > 60.0) {
-                const bool ok = invited && together && bobsKept && healthSeen && chatToTeam && chatNotOthers && carolRefused && kicked;
-                printf("bench: teams (#604): invite seen %d, accepted into one team %d (bob's own progress kept %d; bob online with health %d); team chat to the team %d, not others %d; "
-                       "a non-owner's kick refused %d; the owner's kick: a team of one again, with a copy of the progress %d; step %d -> %s\n",
-                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, carolRefused, kicked, step, ok ? "PASS" : "FAIL");
+            if (step == 7 || GetTime() - t0 > 180.0) {
+                const bool ok = invited && together && bobsKept && healthSeen && chatToTeam && chatNotOthers && masked && unmasked && carolRefused && kicked;
+                printf("bench: teams (#604): invite seen %d, accepted into one team %d (bob's own progress kept %d; bob online with health %d); team chat to the team %d, not others %d, a listed word masked %d, unmasked with the filter off %d; "
+                       "a non-owner's kick refused %d; the owner's kick: a team of one again, with a copy of the progress %d; alice %s teamMsgs %d; bob %s teamMsgs %d; carol %s teamMsgs %d; step %d -> %s\n",
+                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, masked, unmasked, carolRefused, kicked,
+                       NetClient_StateName(alice.state), alice.teamMsgs, NetClient_StateName(bob.state), bob.teamMsgs, NetClient_StateName(carol.state), carol.teamMsgs, step, ok ? "PASS" : "FAIL");
                 for (NetClient* c : { &alice, &bob, &carol }) NetClient_Disconnect(*c);
                 benchTeams = false;
             }
@@ -14437,13 +15138,14 @@ int main(int argc, char** argv)
         // --test-fill (#228): standing at the start looking at the ground 3 m ahead, an exact sphere of dirt.
         if (benchFill && gameState == 1 && !loading && WorldIdle()) {
             static int ff = 0;
+            static bool fillOk = false, fillOffOk = false;
             Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
             ++ff;
             if (ff == 5) { player.flyMode = false; player.spawnOn(world, *p, StartSpawnDir(*p)); }
             if (ff >= 8 && ff < 30) player.forward = Vector3Normalize(Vector3Subtract(Vector3Scale(Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up)))), 0.8f), Vector3Scale(player.up, 0.5f)));
-            if (ff == 30) TerrainTool_TestFill();
-            if (ff == 50) TerrainTool_TestFillOffHand(); // (#836)
-            if (ff == 70) { TakeScreenshot("bench_fill.png"); printf("bench: fill: bench_fill.png\n"); benchFill = false; }
+            if (ff == 30) fillOk = TerrainTool_TestFill();
+            if (ff == 50) fillOffOk = TerrainTool_TestFillOffHand(); // (#836)
+            if (ff == 70) { TakeScreenshot("bench_fill.png"); printf("bench: fill: sphere %d, off-hand %d (bench_fill.png) -> %s\n", (int)fillOk, (int)fillOffOk, (fillOk && fillOffOk) ? "PASS" : "FAIL"); benchFill = false; }
         }
         // --test-lamps (#139): at the dawn start (dark), 100 lamp cubes on a 2 m grid round the player light the ground.
         if (benchLamps && gameState == 1 && !loading && WorldIdle()) {
@@ -14874,8 +15576,9 @@ int main(int argc, char** argv)
                     NetClient_SaveCache(world, WorldSavePath(), gJoin.welcome.seed, gJoin.welcome.fingerprint);
                     NetClient_Disconnect(gJoin);
                 }
-                gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
-                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr;
+                gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gAssembleRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
+                Structures_Reset(); // (#5698) what we read from the server's plots must not reach a later loaded save
+                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gMachineInsertFraction = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr; gTubeFilterNetEdit = nullptr;
                 gPlantRequest = nullptr; gSaplingRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
             };
@@ -14914,6 +15617,14 @@ int main(int argc, char** argv)
                     }
                 }
             }
+            if (gInGameLoadRequested && pendingMenu.action == MenuAction::None) { // (#5668) an in-game load (F9, debug menu): the same LoadGame path as the menu
+                gInGameLoadRequested = false;
+                if (!InGameLoadAllowed(gNetRole)) { // (#6823) a joined client drops the load with a toast
+                    GameUI_Toast("Loading is not available while in multiplayer");
+                } else {
+                    pendingMenu.action = MenuAction::LoadGame; pendingMenu.path = WorldSavePath(); requestedLoad = true;
+                }
+            }
             if (pendingMenu.action == MenuAction::None && gMenuRequest.action != MenuAction::None) { // (#2249) a scenario's click
                 pendingMenu = gMenuRequest; gMenuRequest = MenuResult{}; requestedLoad = true;
             }
@@ -14936,7 +15647,14 @@ int main(int argc, char** argv)
                 if (FILE* cf = fopen(cfgPath.c_str(), "w")) { fputs(ServerConfig_Text(cfg).c_str(), cf); fclose(cf); wrote = true; }
                 std::string err;
                 if (!wrote) { Menu_MultiplayerFailed(true, "Could not write " + cfgPath); return false; }
-                if (!HostProcess_Start(cfgPath, save + ".console.log", err)) { Menu_MultiplayerFailed(true, "Could not open the world to others: " + err); return false; }
+                // (#6380) The Host page asked (Menu_HostClicked): an S0 world is switched, with a backup, before its server starts.
+                std::string backup, refused;
+                if (!GameSave_ReadyToHost(save, backup, refused)) { Menu_MultiplayerFailed(true, refused); return false; }
+                if (!backup.empty()) printf("host: %s now uses the old water, backup: %s\n", save.c_str(), backup.c_str());
+                if (!HostProcess_Start(cfgPath, save + ".console.log", err)) {
+                    Menu_MultiplayerFailed(true, "Could not open the world to others: " + err + (backup.empty() ? "" : " (the world now uses the old water; backup: " + backup + ")"));
+                    return false;
+                }
                 hostedHere = true;
                 gHostedServer = TextFormat("on port %d", h.port);
                 printf("host: started a server for %s on port %d (%d players%s); joining it\n", save.c_str(), h.port, h.maxPlayers, h.password.empty() ? "" : ", a password");
@@ -14958,7 +15676,12 @@ int main(int argc, char** argv)
                     break;
                 case MenuAction::LoadGame:
                     SetWorldSavePath(m.path.c_str());
-                    if (LoadWorldSave(world)) { worldFresh = false; enterGame(); }
+                    if (!gInFrame && IsWindowReady()) { // (#5668) one presented loading frame before the blocking load below: otherwise the last game picture freezes for it
+                        BeginDrawing(); ClearBackground(BLACK); Slideshow_Draw(0.5f);
+                        DrawText("Loading...", GetScreenWidth() / 2 - 80, GetScreenHeight() / 2, 28, RAYWHITE);
+                        EndDrawing(); FramePacer_Wait(); ++gPreLoadFramesDrawn;
+                    }
+                    if (LoadWorldSave(world)) { Packs_AttachLocal(inventory); worldFresh = false; enterGame(); } // (#5638) menu load never calls StartNewWorld
                     else GameUI_Toast(LastLoadError().empty() ? TextFormat("Could not load %s", m.path.c_str()) : LastLoadError().c_str()); // (#1693) a newer or pre-13 save says so
                     break;
                 case MenuAction::Resume: { const bool wasLoading = loading; enterGame(false); loading = wasLoading; break; } // a pause during loading (#388) keeps the loading screen
@@ -14990,7 +15713,8 @@ int main(int argc, char** argv)
                 }
                 case MenuAction::Exit: leaveServer(); windowKeepAlive = false; break;
                 case MenuAction::JoinGame: { // (#341) the menu's Join: by IP, our name, the server's password, our suit colour
-                    const std::string why = joinServer(m.address, m.name, m.password, m.suitColor, 0.0, TextFormat("Joining %s as %s ...", m.address.c_str(), m.name.c_str()));
+                    const std::string cleanName = Settings_LocalNameOrDefault(m.name);
+                    const std::string why = joinServer(m.address, cleanName, m.password, m.suitColor, 0.0, TextFormat("Joining %s as %s ...", m.address.c_str(), cleanName.c_str()));
                     if (!why.empty()) { Menu_MultiplayerFailed(false, why == kJoinCancelled ? std::string("Joining cancelled") : "Could not join: " + why); break; } // (#2249) the address stays in its field
                     Menu_RememberServer(m.address);
                     enterGame(true);
@@ -15000,7 +15724,7 @@ int main(int argc, char** argv)
                     if (m.path.empty()) { // (#1147) a new world: the New World screen first (seed, terrain, preview), as New Game
                         if (!HostProcess_PortFree(m.port)) { Menu_MultiplayerFailed(true, TextFormat("Port %d is already in use (another game, or another program)", m.port)); break; }
                         hostNewWorldReq = m; hostNewWorldPending = true;
-                        NewWorld_Open();
+                        NewWorld_Open(true);
                         gameState = 3; newWorldFrames = 0;
                         break;
                     }
@@ -15046,6 +15770,7 @@ int main(int argc, char** argv)
                         PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
                     } else {
                         StartNewWorld(world, true, !bench);
+                        s0world::StartWorldSetting(false, nw.s0Water); // (#4176, #6067) the New World screen's row
                         World_SetLength(nw.length); // (#4284) the screen's pick, applied after the reset above
                     }
                 }
@@ -15076,6 +15801,7 @@ int main(int argc, char** argv)
         
 
         GpuTimer_Mark("pre-draw (uploads, updates)");
+        slowWorld += GetTime() - slowWorldStart - slowNet; slowDrawStart = GetTime(); // world excludes the NetClient_Update timed as net above
         BeginDrawing();
         gInFrame = true; // (#362: world generation started from inside a frame - the debug menu - must not draw its own)
             ClearBackground(crackCheck ? MAGENTA : BLACK); // --crack-check: holes in the terrain show magenta
@@ -15089,9 +15815,10 @@ int main(int argc, char** argv)
                 gAvatars = gBenchAvatars; // (#328)
                 gAvatars.insert(gAvatars.end(), Avatar_TestAvatars().begin(), Avatar_TestAvatars().end()); // (#2646) scenarios
                 if (gNetClient) NetClient_FillAvatars(*gNetClient, world, gAvatars); // the other players on the server (#750)
+                Settler_SubmitArt(world, gAvatars); // (#3778) settlers and the survivor (a joined client's are the host's, #5576)
                 // Joined to a server as a client (#329): the terrain tool asks it to dig and place; our inventory follows it.
                 if (gNetClient && gNetRole == NetRole::Client && gNetClient->state == NetClient::State::Joined) {
-                    if (gNetClient->inventory != &inventory) { inventory.clear(); gNetClient->inventory = &inventory; } // (#804) ours follows the server's alone: no local starting kit; its deltas so far apply next update
+                    if (gNetClient->inventory != &inventory) { inventory.clear(); inventory.pickup.clear(); gNetClient->inventory = &inventory; } // (#804) ours follows the server's alone: no local starting kit; its deltas so far apply next update
                     if (!gTerrainToolNetEdit)
                         gTerrainToolNetEdit = [](Planetoid& p, bool dig, Vector3 hit, Vector3 centre, float radius, const std::string& item) {
                             NetClient_RequestEdit(*gNetClient, dig ? NetEditKind::Dig : NetEditKind::Place, p, hit, centre, radius, item);
@@ -15104,7 +15831,10 @@ int main(int argc, char** argv)
                         gFormRequest = [](Planetoid& body, Plot& plot, int partIndex) { NetClient_RequestForm(*gNetClient, body, plot, partIndex, true); };
                     if (!gBeltToolNetEdit) // (#2054) the belt tool asks it to lay and take up belt runs
                         gBeltToolNetEdit = [](Planetoid& body, Plot& plot, const ConduitRun& run, int removeId) { NetClient_RequestBelt(*gNetClient, body, plot, run, removeId); };
-                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gBeltToolNetEdit = nullptr; }
+                    if (!gRecruitRequest) gRecruitRequest = [](uint64_t netId) { NetClient_Recruit(*gNetClient, netId); }; // (#5576) E at a survivor
+                    if (!gTubeFilterNetEdit) // (#1695) the tube filter window asks it
+                        gTubeFilterNetEdit = [](Planetoid& body, Plot& plot, int runId, const std::vector<std::string>& filter) { NetClient_RequestTubeFilter(*gNetClient, body, plot, runId, filter); };
+                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gBeltToolNetEdit = nullptr; gTubeFilterNetEdit = nullptr; gRecruitRequest = nullptr; }
                 if (avatarSelf) { // RAYLIBGAME_AVATAR_SELF=1: yourself, 3 m ahead and facing you (a mirror)
                     AvatarState a = Avatar_FromPlayer(player, 0);
                     const Vector3 ahead = a.facing;
@@ -15132,18 +15862,20 @@ int main(int argc, char** argv)
                 if (!GameUI_InventoryOpen()) {
                 world.drawUI(gameState);
                 Telescope_DrawHUD(world);
-                BuildTool_DrawHUD();
+                if (!TraderPanel_HidesAim()) BuildTool_DrawHUD(); // (#6474) no crosshair or build text over the panel
                 Hotbar_DrawHUD(ship.piloted);
-                Machine_DrawHUD();
+                if (!TraderPanel_HidesAim()) Machine_DrawHUD(); // (#6474) no machine panel over the panel
                 RuinCache_DrawHUD(); // (#2072) the hold ring and an opened cache's result
-                if (!ship.piloted && !buildTool.active) Animals_DrawHUD();
+                if (!ship.piloted && !buildTool.active && !TraderPanel_HidesAim()) Animals_DrawHUD(); // (#6474) no animal box over the panel
                 Suit_DrawHUD();
                 CaveGas_DrawHUD(world);
                 Weather_DrawHUD();
                 Subtitles_Draw(GameUI_HudScale()); // (#1244) sound captions and edge arcs; (#1635) with either audio engine; (#1724) HUD size
                 Magic_DrawDebugHUD(world); // (#1248) RAYLIBGAME_MAGIC=1 RAYLIBGAME_MANA_DEBUG=1
                 MagicSight_DrawHUD(world); // (#1249) RAYLIBGAME_MAGIC=1
-                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
+                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { gHideAim = TraderPanel_HidesAim(); TerrainTool_DrawHUD(); } // (#6474) hints and toast stay; crosshair and aim text skip
+                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded() && !TraderPanel_HidesAim()) Fishing_DrawHUD(); // (#6474) no fishing text over the panel
+                if (!ship.piloted && !telescope.active && !Rocket_Boarded() && !TraderPanel_HidesAim()) Arrival_DrawPrompt(); // (#3778, #6474)
                 GameUI_DrawHUD(world);
                 Survival_DrawHUD();
                 if (!ForgePlay_TookTopLeft()) Objectives_DrawHUD(); // (a small window's forge panel is where the quests are)
@@ -15165,7 +15897,9 @@ int main(int argc, char** argv)
                     static uint64_t barDone0 = 0;
                     static float barTarget = 0.0f, barShown = 0.0f, barLowest = 0.0f, barJump = 0.0f; // the worst step back and forward (tests)
                     static bool barSawRing = false, barClosing = false;
-                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; LoadCancel_Reset(); }
+                    static uint64_t nearBaseSeq = 0; static double nearReadyAt = -1.0, nearUncoveredZeroAt = -1.0; static bool nearLogged = false;
+                    static double nearTreesAt = -1.0; static std::string nearLastHold; static bool worldIdleLogged = false;
+                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; nearBaseSeq = GetWorldStats().statsSeq; nearReadyAt = nearUncoveredZeroAt = -1.0; nearLogged = false; nearTreesAt = -1.0; nearLastHold.clear(); worldIdleLogged = false; gLastLoadReport = LoadReport{}; LoadCancel_Reset(); }
                     const size_t pending = WorldJobs().queued() + WorldJobs().running();
                     float ringProgress = 1.0f;
                     const bool preparing = SpawnPreloadPending(&ringProgress); // first load: the 300 m ring around the spawn (#294)
@@ -15190,8 +15924,37 @@ int main(int argc, char** argv)
                     // frames to queue the new place and has built it (where it is built already: at once).
                     ++loadFrames;
                     Soundscape_PreloadStep(); // (#1241) one procedural ambience bed a frame behind the bar, not mid-play
-                    const bool built = !preparing && (spawnLoad ? WorldIdle() && loadFrames >= 3 : WorldIdle() && GetTime() - loadStart > 0.5);
-                    if (built) barClosing = true; // fill to the end first (a few frames), then close
+                    const bool minWait = spawnLoad ? loadFrames >= 3 : GetTime() - loadStart > 0.5;
+                    bool nearBuilt = false;
+                    static const bool loadNearOn = getenv("RAYLIBGAME_LOAD_NEAR") && strcmp(getenv("RAYLIBGAME_LOAD_NEAR"), "1") == 0; // (#5668) near-area rule, exactly "1"
+                    if (loadNearOn && !preparing && minWait && player.nearest) {
+                        const WorldStats& st = GetWorldStats();
+                        const Vector3 camLocal = player.nearest->toLocalD(world.renderOrigin + world.camera.position).toFloat();
+                        int nearReady = 0, nearTotal = 0;
+                        World_NearReadyWithin(*player.nearest, camLocal, 2000.0f, nearReady, nearTotal);
+                        const bool lodFresh = st.statsSeq > nearBaseSeq; // a stats pass after this screen opened, not a pre-reload value
+                        const double elapsed = GetTime() - loadStart;
+                        if (nearTotal > 0 && nearReady == nearTotal && nearReadyAt < 0.0) nearReadyAt = elapsed;
+                        if (lodFresh && st.lodUncovered == 0 && nearUncoveredZeroAt < 0.0) nearUncoveredZeroAt = elapsed;
+                        const bool waterIdle = WorldJobs().submittedOf(JobTag::WaterRebuild) <= WorldJobs().doneOf(JobTag::WaterRebuild) && WorldJobs().submittedOf(JobTag::Fluid) <= WorldJobs().doneOf(JobTag::Fluid);
+                        bool buildingsIdle = true;
+                        if (player.nearest->plots) for (const auto& plot : player.nearest->plots->plots)
+                            if (Vector3Distance(plot->origin.toFloat(), camLocal) < 2000.0f && plot->microPending() != 0) buildingsIdle = false;
+                        bool treesReady = true; int tTotal = 0, tReady = 0;
+                        if (player.nearest->trees) treesReady = player.nearest->trees->tilesNearReady(camLocal, kLoadNearTreeRange, tTotal, tReady);
+                        if (treesReady && nearTreesAt < 0.0) nearTreesAt = elapsed;
+                        nearBuilt = LoadNearComplete(nearReady, nearTotal, st.lodUncovered, lodFresh, waterIdle, buildingsIdle, treesReady);
+                        if (!nearBuilt) {
+                            if (nearTotal <= 0 || nearReady < nearTotal) nearLastHold = "ground";
+                            else if (lodFresh && st.lodUncovered > 0) nearLastHold = TextFormat("lodUncovered=%d", st.lodUncovered);
+                            else if (!waterIdle) nearLastHold = "water";
+                            else if (!buildingsIdle) nearLastHold = "buildings";
+                            else if (!treesReady) nearLastHold = "trees";
+                        }
+                        if (nearBuilt && !nearLogged && !barClosing) { nearLogged = true; gLastLoadReport = LoadReport{GetTime() - loadStart, nearReadyAt, nearTreesAt, 1, WorldIdle(), nearLastHold}; printf("loading: near-area rule (#5668) closed the screen: duration %.2f s, ground-2000 m ready %.2f s, trees-300 m ready %.2f s, worldIdleToo %d, last held: %s\n", gLastLoadReport.duration, nearReadyAt, nearTreesAt, gLastLoadReport.worldIdleToo ? 1 : 0, nearLastHold.c_str()); TraceLog(LOG_INFO, "loading: near-area rule (#5668) closed the screen: near nodes ready at %.2f s, trees within 300 m ready at %.2f s, last held: %s", nearReadyAt, nearTreesAt, nearLastHold.c_str()); }
+                    }
+                    const bool built = !preparing && minWait && (WorldIdle() || nearBuilt);
+                    if (built) { if (!nearBuilt && !worldIdleLogged && !barClosing) { worldIdleLogged = true; gLastLoadReport = LoadReport{GetTime() - loadStart, nearReadyAt, nearTreesAt, 0, WorldIdle(), nearLastHold}; printf("loading: closed by WorldIdle: duration %.2f s, ground-2000 m ready %.2f s, trees-300 m ready %.2f s, worldIdleToo %d, last held: %s\n", gLastLoadReport.duration, nearReadyAt, nearTreesAt, gLastLoadReport.worldIdleToo ? 1 : 0, nearLastHold.c_str()); if (loadNearOn) TraceLog(LOG_INFO, "loading: closed by WorldIdle, near nodes at %.2f s, trees at %.2f s, last held: %s", nearReadyAt, nearTreesAt, nearLastHold.c_str()); } barClosing = true; } // fill to the end first (a few frames), then close
                     // (#2249) Cancel (or Esc), confirmed in its dialog: back to the menu the load started from, nothing saved.
                     // Only entering a world: a spawn or teleport's screen is mid-game (a respawn, a bed) and has no menu to go
                     // back to. The screen stays up while the dialog is open (the answer decides whether the world opens).
@@ -15212,8 +15975,9 @@ int main(int argc, char** argv)
                             static long loadTimeouts = 0;
                             float preload = 1.0f;
                             const bool preloadPending = SpawnPreloadPending(&preload);
-                            const std::string why = TextFormat("%s; world idle %d, spawn preload %s (%.0f%%)", preparing ? "preparing the spawn" : "building the world",
+                            std::string why = TextFormat("%s; world idle %d, spawn preload %s (%.0f%%)", preparing ? "preparing the spawn" : "building the world",
                                                                WorldIdle() ? 1 : 0, preloadPending ? "pending" : "done", preload * 100.0f);
+                            if (loadNearOn) why += TextFormat("; near nodes %.2f s, trees %.2f s, last held %s", nearReadyAt, nearTreesAt, nearLastHold.empty() ? "-" : nearLastHold.c_str());
                             TraceLog(LOG_WARNING, "loading: the loading screen ended on its %.1f s timeout, not on readiness (%ld so far): %s",
                                      loadTimeoutS, ++loadTimeouts, why.c_str());
                             Scenario_LoadTimedOut(GetTime() - loadStart, why);
@@ -15255,7 +16019,7 @@ int main(int argc, char** argv)
                 if (justPaused) BugReport_CaptureScene(); // the world as it paused, for a bug report's screenshot (#169)
                 world.drawUI(gameState);
                 const MenuResult m = BugReport_IsOpen() ? MenuResult{} : Menu_Pause(); // the bug report window takes the input (#169)
-                if (gNetClient && gNetClient->state == NetClient::State::Joined) DrawPlayerList(*gNetClient); // (#341) who is on the server
+                if (gNetClient && gNetClient->state == NetClient::State::Joined) DrawPlayerList(*gNetClient, !Menu_SettingsOpen() && !BugReport_IsOpen()); // (#341) who is on the server
                 if (!justPaused) pendingMenu = m; // the Esc that opened it is not also a "resume"
             }
             justPaused = false;
@@ -15278,6 +16042,11 @@ int main(int argc, char** argv)
             }
             if (!gHeadless) ShaderProgress_Draw(); // (#2240) "Compiling shaders" while the background compiles run
             if (VoiceWiring_Transmitting() && !gHeadless) DrawText("MIC ON", 24, GetScreenHeight() / 2, 24, RED); // (#3134) over the loading screen and panels, with --no-hud too
+            if (gameState == 1 && !gHeadless) { // (#3134) who is talking to us, under it
+                int line = GetScreenHeight() / 2;
+                for (const auto& [session, name] : gJoin.roster)
+                    if (VoiceWiring_Speaking(session)) DrawText(TextFormat("%s is talking", name.c_str()), 24, line += 28, 20, GREEN);
+            }
             if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572: menus, loading, play), over everything
             rlDrawRenderBatchActive(); // the batched 2D (HUD text, bars, minimap) flushes here, not inside EndDrawing
             GpuTimer_Mark("2d-flush");
@@ -15304,7 +16073,7 @@ int main(int argc, char** argv)
             static int perfSaves = 0;
             if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
         }
-        EndDrawing();
+        const double drawCmd = GetTime() - slowDrawStart; const double endT0 = GetTime(); EndDrawing(); const double endDrawing = GetTime() - endT0;
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
             // window does not burn the GPU. A wait, not SetTargetFPS: the FPS cap the player set is never touched.
@@ -15331,17 +16100,22 @@ int main(int argc, char** argv)
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble
         if (!gHeadless) MachineSounds_Update(world, GetFrameTime()); // (#1243) hums, stall and done cues, the factory bed
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
+        if (!gHeadless) UiSounds_Update(world, gameState == 1 && !loading, gameState == 0 || gameState == 3 || (loading && entryLoad)); // (#5256) window, level, quest, research, discovery
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
         { // (#3134) voice chat while joined; a headless, bench or scenario run never opens the microphone
             const int ptt = settings.voicePttKey;
+            VoiceWiring_SetIncoming(settings.voiceIncoming);
             VoiceWiring_Update(gJoin, gJoin.state == NetClient::State::Joined, GetFrameTime(), world.cameraWorld(),
                                !gHeadless && !bench && !Scenario_Active() && IsAudioDeviceReady(), settings.voiceMicEnabled, ptt,
-                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) && IsKeyDown(ptt));
+                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) &&
+                                   (ptt >= kMouseBinding ? IsMouseButtonDown(ptt - kMouseBinding) : IsKeyDown(ptt)));
         }
         }
         PROFILE_FRAME();
+        const double slowTotal = GetTime() - slowT0; if (slowClient && SlowLoop_IsSlow(slowTotal)) printf("%s\n", SlowLoop_Line(SlowLoop_Phase(gJoin.state, gJoin.bake, loading, gameState == 1, gameState == 2), slowTotal, slowNet, slowWorld, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); if (slowClient) slowStats.Add(slowTotal); // whole iteration, tail included; only joined-client (NetRole::Client) iterations counted
     }
+    if (gNetRole == NetRole::Client) printf("slow loop: main loop ended: %s\n", SlowLoop_Summary(slowStats).c_str());
     Steam_Shutdown(); // (#323)
     LOG_INFO("Main", "main loop ended: %s\n", WindowShouldClose() ? "the window was closed" : "Exit chosen (or a test or server stop)"); // (#1153) a clean exit says so
     Recorder_Shutdown(); // the frames still queued, the GIF and the contact sheet (#375)
@@ -15354,6 +16128,7 @@ int main(int argc, char** argv)
         if (Profiler_WriteSession("saves/logs", path)) printf("profile: session summary written: %s (and .json beside it)\n", std::filesystem::absolute(path, ec).string().c_str());
         else printf("profile: nothing recorded this session\n");
     }
+    FlushRequestedSave(); // (#6244) an F5 or autosave still waiting for an S0 step
     if (!hostSave.empty()) Host_SaveOnShutdown(world); // --host: the world on disk before it goes away
 
     }   // scenes destroyed here, while the GL context still exists
@@ -15363,6 +16138,8 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    s0world::Reset();     // (#4176) a window still settling is told to stop, or the join below waits for it
+    WorldFingerprint_FinishWarm(); // (#2824) a quit mid-warm-up waits here: findSpawnDir's static cache is destroyed before the future
     WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();

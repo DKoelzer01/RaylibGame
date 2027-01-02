@@ -46,6 +46,7 @@ bool ResearchGate_RecipeAllowed(const ResearchState& team, const std::string& ou
 bool ResearchGate_PartAllowed(const ResearchState& team, PartType t);
 // The research that gates now: a selected team's (a server checking a player's craft), else the local player's team.
 void ResearchGate_SelectTeam(int team); // 0: the local player's again
+int ResearchGate_SelectedTeam(); // the pinned team, 0: the local player's again
 const ResearchState& ResearchGate_Team();
 // (#1348) The tome gates the magic machines and recipes a page lists (tome.txt "unlocks machine:<item> recipe:<output>"):
 // true when RAYLIBGAME_MAGIC is on, not creative, a page lists it and the gating team (as ResearchGate_Team) hasn't written it.
@@ -90,10 +91,30 @@ int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines = nu
 void ResearchGate_MarkBuild(const std::string& what);
 // (#3782) A civ milestone happened: every line of tiers 1-8 whose option matches the kind, its what, a count at least
 // count and a window at least days is marked done (the settled defaults: no what, no counts).
-void ResearchGate_MarkCiv(const std::string& kind, const std::string& what = "", int count = 0, int days = 0);
+void ResearchGate_MarkCiv(const std::string& kind, const std::string& what = "", int count = 0, int days = 0, bool silent = false);
 // (#4312) A find happened outside a lab hand-in (the rocket flight reached its altitude): every milestone line of
 // tiers 3-7 with that find id is marked done, like ResearchGate_MarkBuild.
 void ResearchGate_MarkFind(const std::string& what);
+void ResearchGate_MarkRite(const std::string& id);
+void ResearchGate_MarkSiteEnter(const std::string& kind);
+void ResearchGate_MarkKill(const std::string& species, bool hostile, std::vector<std::string>* doneLines = nullptr);
+bool ResearchGate_HasKillLine(); // any loaded milestone option has kind == "kill"
+std::string ResearchGate_KillProgress(const MilestoneLine& l, const ResearchState& s);
+constexpr float kDepthSurfaceM = 5.0f; // "back at the surface" = depth under this (m)
+void ResearchGate_MarkDepth(int metres); // (dormant) go that deep and return: every depth line with count <= metres is marked done
+bool ResearchGate_HasDepthLine(); // any loaded milestone option has kind == "depth"
+bool ResearchGate_HasSiteLine(); // any loaded milestone option has kind == "site"
+std::vector<int> ResearchGate_DepthTargets(); // the distinct depth counts of all loaded depth options, sorted ascending
+bool ResearchGate_DepthReturn(bool& wasDeep, float depth, float target); // pure tracker: reached target, then back under kDepthSurfaceM
+// (#3770) One player's depth milestone, in memory only. Step(dead, flying, key, hasDepth, depth, target) clears on
+// death, flight, or a key change (player.spawns: respawn, teleport, placeAt), then tracks depth >= target; returns
+// the peak (floor m) when back under kDepthSurfaceM, else -1. A load that sets position directly is reset by the caller.
+struct DepthTracker {
+    void Reset() { deep = false; peak = 0; } // keeps the key: a death or flight in the same life
+    int Step(bool dead, bool flying, int key, bool hasDepth, float depth, float target);
+private:
+    bool deep = false; int peak = 0; int key = -1;
+};
 // (#1271 L6b-2) A throughput target: over the last `minutes` per-minute buckets of what machines made, the mean at least
 // perMinute and no minute under 80% of it (decided).
 bool ResearchGate_ThroughputMet(const std::vector<float>& perMinuteOldestFirst, int perMinute, int minutes);

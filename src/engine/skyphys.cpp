@@ -1,5 +1,6 @@
 #include "skyphys.h"
 #include "gpumem.h"
+#include "shadercheck.h"
 #include "startphases.h"
 #include "utils/logger.h"
 #include "envflag.h"
@@ -219,6 +220,7 @@ void main()
 
     bool Init()
     {
+        const double t0 = GetTime(); // (#2720) first-draw init timing, printed once on the success path
         S.tried = true;
         if (!EnvOn()) return false;
         if (const char* t = getenv("RAYLIBGAME_SKY_PHYS_TINT")) S.tint = std::clamp((float)atof(t), 0.0f, 1.0f);
@@ -239,6 +241,7 @@ void main()
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
         if (!luts) { FreeLut(S.trans); FreeLut(S.multi); FreeLut(S.sky); FreeLut(S.haze); UnloadPrograms(); return false; } // (#3043) the existing fallback: SkyPhys_On returns false, the old analytic sky is used
         glGenVertexArrays(1, &S.vao);
+        LOG_INFO("SkyPhys", "first-draw init: LUTs in %.1f ms\n", (GetTime() - t0) * 1000.0);
         LOG_INFO("SkyPhys", "physical sky on (tint %.2f, exposure %.1f)\n", S.tint, S.exposure);
         return true;
     }
@@ -256,6 +259,21 @@ void main()
         if (lm >= 0) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, S.multi.tex); glUniform1i(lm, 1); }
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
+}
+
+// --check-shaders: the embedded shaders, built exactly as Program() builds them.
+std::vector<ShaderCheck_Unit> SkyPhys_EmbeddedShaders() {
+    char* text = LoadFileText("resources/skyphys.glsl");
+    if (!text) return {};
+    const std::string common = text;
+    UnloadFileText(text);
+    const auto fs = [](const std::string& common, const char* body) { return "#version 430\n" + common + body; };
+    return {
+        { "skyphys:transmittance", kVs, fs(common, kFsTransmittance) },
+        { "skyphys:multi-scatter", kVs, fs(common, kFsMultiScatter) },
+        { "skyphys:sky-view", kVs, fs(common, kFsSkyView) },
+        { "skyphys:haze", kVs, fs(common, kFsHaze) },
+    };
 }
 
 // #4828: the tuned sun-elevation adapt of resources/skyphys.glsl:109 (SkyPhysSky's `adapt`, #897/#142) as branchless

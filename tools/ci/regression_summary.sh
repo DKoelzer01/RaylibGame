@@ -3,7 +3,7 @@
 # the totals line(s), then one row per test with its verdict and duration: new failures first, then known ones, then
 # the rest. KNOWN (optional, tools/regression_known.txt) lists known failures as "<args> | <issue>".
 #   tools/ci/regression_summary.sh regression.log [KNOWN] >> "$GITHUB_STEP_SUMMARY"
-# Exit code: 1 when a test failed that KNOWN doesn't list, else 0.
+# Exit code: 1 when a test failed that KNOWN doesn't list, else 0. A test with no PASS/FAIL/SKIP line is a new failure ("no verdict"), even if KNOWN lists it.
 set -u
 log="${1:?usage: regression_summary.sh <log> [known-failures file]}"
 known="${2:-/dev/null}"
@@ -21,11 +21,12 @@ BEGIN {
 }
 function flush() {
     if (name == "") return
-    v = fail ? "FAIL" : pass ? "PASS" : skip ? "SKIP" : "-"
-    cls = !fail ? 2 : (name in issue) ? 1 : 0 # 0 new failure, 1 known failure, 2 the rest
+    nov = !pass && !fail && !skip # no verdict: the test did not finish reporting
+    v = fail ? "FAIL" : pass ? "PASS" : skip ? "SKIP" : "no verdict"
+    cls = nov ? 0 : !fail ? 2 : (name in issue) ? 1 : 0 # 0 new failure, 1 known failure, 2 the rest (no verdict is always new)
     if (cls == 1) v = "FAIL (known " issue[name] ")"
-    if (cls == 0) { v = "**FAIL (new)**"; ++newFails }
-    if (name in issue) { seen[name] = 1; if (fail) failedOnce[name] = 1 }
+    if (cls == 0) { v = nov ? "**no verdict (new)**" : "**FAIL (new)**"; ++newFails }
+    if (name in issue) { seen[name] = 1; if (fail || nov) failedOnce[name] = 1 }
     shown = name; gsub(/\|/, "\\|", shown)
     rows[n] = sprintf("| %s | %s | %s |", v, secs, shown); cl[n++] = cls
     total += secs

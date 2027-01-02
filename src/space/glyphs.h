@@ -37,5 +37,5 @@ constexpr float kGlyphSigilPoints = 10.0f; // GUESS (#3793, ruling 2026-12-11): 
 // Quick-pick list: sigils with me.aspects[sigil] >= kGlyphSigilPoints (SigilSigns order), then all six verbs, then all four modifiers (from T1); empty below tier 1.
 std::vector<std::string> Glyphs_Unlocked(const MagicPlayerState& me, int tier);
 
-// Strain-cut fraction 0..1: max(0, precision - 0.5) / 0.5 (0 at 0.5, 1 at 1.0). A quick-picked glyph counts as precision 0.5 (average, ruling 2026-12-11) so it gets no cut; the caller applies the 25% cap (GUESS).
+// Precision bonus 0..1: max(0, precision - 0.5) / 0.5 (0 at 0.5, 1 at 1.0). A quick-picked glyph counts as precision 0.5 (average, ruling 2026-12-11) so it gets no cut; BindRitual cuts 25% of the strain times this (GUESS).
 float GlyphPrecisionBonus(float precision);

@@ -16,6 +16,7 @@ generator       | 32 | generator | 32 | oak_log birch_log maple_log pine_log spr
 furnace         | 32 | eu        | 0  |
 macerator       | 32 | eu        | 0  |
 chest           | 0  | storage   | 0  |
+storage_controller | 32 | eu | 0 |
 battery         | 32 | battery   | 0  |
 ore_washer      | 32 | eu        | 0  |
 centrifuge      | 32 | eu        | 0  |
@@ -28,11 +29,16 @@ hv_generator    | 512 | generator | 512 | coke
 arc_furnace     | 512 | eu        | 0  |
 refinery        | 512 | eu        | 0  |
 precision_assembler | 512 | eu    | 0  |
+# (#1279) rock tug: tethers and anchors Belt asteroids by itself (rocktug.h); GUESS tier
+rock_tug        | 512 | none      | 0  |
 # Research labs (#1193): each runs its team's queued node of a tier up to its own (machine_recipes: research_t3..t7)
 lv_lab          | 32 | eu        | 0  |
 mv_lab          | 128 | eu       | 0  |
 hv_lab          | 512 | eu       | 0  |
 fusion_reactor  | 8192 | generator | 8192 | helium3
+# (#3794) glyph crusher: runs on grid mana, no power (GUESS)
+glyph_crusher | 0 | none | 0 |
+glyph_mover | 0 | none | 0 |
 mass_driver     | 8192 | eu       | 0  |
 # (#1269) power "rotation": driven by a shaft network, working at its speed (rotationplot.*)
 millstone        | 0 | rotation | 0 |
@@ -50,6 +56,10 @@ borehole_rig     | 0 | rotation | 0 |
 steam_engine     | 0  | engine | 0  |
 dynamo           | 32 | dynamo | 32 |
 electric_motor   | 32 | motor  | 0  |
+# (#5966) the fast pair (GUESS): a turbine takes its steam through pipes (column 4: steam a tick at 1024 RPM, 2048 SU); the alternator
+# makes column 4 EU a tick at MV from 1024 RPM
+steam_turbine    | 0   | turbine | 8   |
+alternator       | 128 | dynamo  | 128 |
 # fuel | burn ticks (20 a second)
 fuel oak_log 1200
 fuel birch_log 1200

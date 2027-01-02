@@ -4,6 +4,7 @@
 #include "profiler.h"
 #include "terraintool.h"
 #include "audio.h"
+#include "net.h"
 
 #include "imgui.h"
 #include "rlImGui.h"
@@ -144,7 +145,7 @@ void DebugUI_Draw(Scene& world) {
                     if (testWind < 0) { testWind = Audio_EmitterCreate(Audio_Sound("wind"), AudioBus::Ambience, AudioPriority::Low, {}, false); Audio_EmitterSetPlaying(testWind, true); }
                     else { Audio_EmitterDestroy(testWind); testWind = -1; }
                 }
-            } else ImGui::TextDisabled("RAYLIBGAME_AUDIO_V2=1: buses and voices");
+            } else ImGui::TextDisabled("old engine (RAYLIBGAME_AUDIO_V2=0): no buses or voices");
         }
 
         if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -167,6 +168,21 @@ void DebugUI_Draw(Scene& world) {
             ImGui::Text("Avg chunk build: %.2f ms   last world load: %.2f s", s.avgBuildMs, s.lastGenerationSeconds);
         }
 
+        // --- Network (#2357): one line per live connection (a client: its server; a host: each player) ---
+        if (ImGui::CollapsingHeader("Network")) {
+            if (!Net_Available() || Net_ConnectionCount() == 0) {
+                ImGui::TextDisabled("no multiplayer connection");
+            } else {
+                for (const auto& [conn, traffic] : Net_Traffic()) {
+                    (void)traffic; // totals only; the line uses the live status below
+                    NetQueueStatus q;
+                    if (!Net_IsConnected(conn) || !Net_QueueStatus(conn, q)) continue;
+                    const std::string label = "conn " + std::to_string(conn);
+                    ImGui::TextUnformatted(Net_FormatConnStats(label.c_str(), q).c_str());
+                }
+            }
+        }
+
         // --- Terrain tool ---
         if (ImGui::CollapsingHeader("Terrain tool")) {
             ImGui::Checkbox("Terraform tool (debug: old brush, any material)", &terrainTool.terraform);
@@ -175,7 +191,7 @@ void DebugUI_Draw(Scene& world) {
             ImGui::SliderFloat("Strokes / s", &terrainTool.strokesPerSecond, 1.0f, 30.0f, "%.0f");
             if (ImGui::Button("Save (F5)")) SaveWorld(world);
             ImGui::SameLine();
-            if (ImGui::Button("Load (F9)")) LoadWorldSave(world);
+            if (ImGui::Button("Load (F9)")) { if (!gInGameLoadRequested) gInGameLoadRequested = true; } // (#5668) enterGame's loading screen, via main.cpp
         }
 
         // --- World generation ---
@@ -207,9 +223,14 @@ void DebugUI_Draw(Scene& world) {
                 ImGui::PopID();
             }
             ImGui::TextDisabled("Chunks build on worker threads, nearest first.");
-            if (ImGui::Button("Regenerate world")) regenerateWorld(world);
+            // (#5947) developer actions: like a reload they may drop the bucket's owed water, and say how much
+            const auto logOwedDrop = [] {
+                if (const int64_t um = TerrainTool_OwedWaterUm())
+                    TraceLog(LOG_WARNING, "S0 water: new world drops %lld um of owed bucket water", (long long)um);
+            };
+            if (ImGui::Button("Regenerate world")) { logOwedDrop(); regenerateWorld(world); }
             ImGui::SameLine();
-            if (ImGui::Button("Reload bodies file")) { ReloadSystemDef(); regenerateWorld(world); }
+            if (ImGui::Button("Reload bodies file")) { logOwedDrop(); ReloadSystemDef(); regenerateWorld(world); }
         }
     }
     ImGui::End();

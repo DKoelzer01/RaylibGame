@@ -12,4 +12,15 @@ float EaseOutBack(float t, float k = 1.70158f);        // overshoot past 1, then
 float Damped(float t, float freq, float decay);        // a decaying sine: freq in Hz, decay in 1/s
 float Pulse(float t, float rise, float fall);          // Smooth up over `rise` s, then exponential down with `fall` s
 
+// Stateful damped spring: exact analytic step of the damped harmonic oscillator
+// toward a constant target (not Euler), so it is stable and frame-rate independent.
+struct Spring {
+    float value = 0.0f, velocity = 0.0f;
+    float omega; // natural frequency, rad/s
+    float zeta;  // damping ratio: <1 underdamped (overshoots), 1 critical, >1 overdamped
+    Spring(float omega = 10.0f, float zeta = 1.0f, float value = 0.0f);
+    void reset(float v);                 // value = v, velocity = 0
+    float step(float target, float dt);  // advance by dt seconds toward target, return value
+};
+
 } // namespace anim

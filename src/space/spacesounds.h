@@ -6,6 +6,7 @@
 
 #include "dvec3.h"
 #include "stationvolumes.h"
+#include <string>
 #include <vector>
 
 enum class SpaceCue {
@@ -13,6 +14,15 @@ enum class SpaceCue {
     HatchOpen, HatchShut, Pressurise, Vent, Count
 };
 
+// One-shot cue levels from resources/data/sound_levels.txt ("name value" per line, '#' comments).
+// Missing file or a bad line keeps that cue's default in kCues.
+bool SpaceSound_ParseLevels(const std::string& text, std::vector<std::pair<std::string, float>>& out);
+bool SpaceSound_ApplyLevels(const std::vector<std::pair<std::string, float>>& levels);
+float SpaceSound_Volume(SpaceCue c);
+bool SpaceSound_LoadLevels(const char* path = "resources/data/sound_levels.txt");
+// The level for `name` from resources/data/sound_levels.txt, or `fallback` when the file is missing, the line is bad,
+// or the name is absent. Loaded once, on first call. For cues outside the SpaceCue table.
+float SpaceSound_Level(const char* name, float fallback);
 const char* SpaceSound_Name(SpaceCue c);
 void SpaceSound_Play(SpaceCue c, float pitch = 1.0f);
 void SpaceSound_PlayAt(SpaceCue c, const DVec3& posGlobal); // placed (v2 only)
@@ -25,6 +35,8 @@ struct SpaceEngineMix { bool playing = false; float volume = 0.0f, pitch = 1.0f;
 SpaceEngineMix SpaceSound_EngineMix(SpaceEngine engine, float level);
 // Once a frame: each craft's level now (0: off, left, destroyed, or out of play), which starts, sets or stops its loop.
 void SpaceSound_Engines(float rocketLevel, float shipLevel);
+// Tests: what the last SpaceSound_Engines call asked of this craft's loop (kept without engine v2 or an audio device).
+SpaceEngineMix SpaceSound_EngineAsked(SpaceEngine engine);
 
 // The minutes of cabin air at which the low warning sounds.
 constexpr float kSpaceAirLowMinutes = 2.0f; // GUESS

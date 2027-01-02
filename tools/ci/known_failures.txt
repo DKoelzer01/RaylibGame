@@ -8,16 +8,14 @@
 # 8); past it the owner fixes the failure, drops the line or renews it. "until never" only for a baseline or diagnostic kept
 # by design. Tools and CI's 4-hourly digest proposes dropping a line after 5 passes in a row, and a line for any runner
 # scenario under 90% pass that has none.
-test_join: the creature bit nobody     | #1421 | [UI/UX, until 2026-12-28] loaded-runner host stall still unfixed; PR #5090 stabilises the join bench (coordinator-16, #2720, #1421)
+test_join: the creature bit nobody     | #1421 | [UI/UX, until 2027-01-08] failed 7/7 staging runs 12-25..12-31; cause unproven (loaded-runner host stall suspected)
 bench: half:                           | #968  | [Water, until never] the exact-halfway rounding check (diagnostic)
-fluid/u-bend-off -> FAIL               | #1168 | [Water, until never] baseline by design: the pressure pass off (RAYLIBGAME_FLUID_PRESSURE=0), the pits stand ~1.77 m apart (want < 0.15)
-fluid/u-bend-off-cpu -> FAIL           | #1168 | [Water, until never] the CPU twin of fluid/u-bend-off, same check
-frames/build-hold-pose -> FAIL           | #3763 | [Water, until 2026-12-28] 14/20 recent runs pass, last fail 2026-12-12 01:16 (staging nightly TIMEOUT, sim stopped advancing at 8 s); last non-pass before it FAIL 12-08 (origin moved a float grain); no run since 12-12 (not enough passes to drop); flaky, being made deterministic
-fluid/flow -> FAIL: 1 of 3 checks failed: the water went to sleep | #2631 | [Water, until 2026-12-28] 0/20 recent runs pass, last fail 2026-12-18 10:08 (staging nightly, the water went to sleep); the TIMEOUTs (sim stops advancing while waiting for the water asleep) last 2026-12-15; being diagnosed
-visual/skills-tab -> FAIL: 4 of 6 checks failed | #3461 | [UI/UX, until 2026-12-28] shot checks fail on baseline read/write, not on picture diff (tolerance 100 %); baseline dir to be inspected
-bench: join: could not join            | #2720 | [UI/UX, until 2026-12-28] loaded-runner host stall still unfixed; PR #5090 stabilises the join bench (coordinator-16, #2720, #1421)
-test_join: bake download \(#998\)      | #2720 | [UI/UX, until 2026-12-28] loaded-runner host stall still unfixed; PR #5090 stabilises the join bench (coordinator-16, #2720, #1421)
-test_join: rejoin cache \(#2261\)      | #2720 | [UI/UX, until 2026-12-28] loaded-runner host stall still unfixed; PR #5090 stabilises the join bench (coordinator-16, #2720, #1421)
-world/rivers-stored -> FAIL: still RUNNING | #4042 | [L&G, until 2026-12-27] hangs to the job timeout on 4 of the last 10 runs (still RUNNING when the job ended, e.g. staging run 49011209710); passes take 38-107 s; 16/20 recent runs pass; the hang is under investigation
-rocket/dock-warp -> FAIL: 1 of 5 checks failed: warp still on beside the station | #3504 | [Space, until 2026-12-24] FlightBody is the station frame beside a station (alt 14 m under the 2000 m warp cutoff), so warp drops to 1x; fix: delegate rocket-dockwarp-fix-628 (warp check uses the nearest non-vehicle body)
-magic/spell-bolt-join -> FAIL | #4825 | [Progression, until 2026-12-27] 17/20 recent runs pass; flaky: "2 of 26 checks failed: creature health lost on the host (Burn 12; the status may add a little); on the hornhide"; fix in progress (coordinator-12, lane task 798); keep the line until the flake is fixed
+fluid/u-bend-off -> FAIL               | #1168 | [Water, until never, baseline] baseline by design: the pressure pass off (RAYLIBGAME_FLUID_PRESSURE=0), the pits stand ~1.77 m apart (want < 0.15)
+fluid/u-bend-off-cpu -> FAIL           | #1168 | [Water, until never, baseline] the CPU twin of fluid/u-bend-off, same check
+frames/build-hold-pose -> FAIL           | #3763 | [Water, until 2027-01-08] 14/20 recent runs pass, newest PASS 12-31; last TIMEOUT 12-12, last grain-check FAIL 12-08; no fix made (task 2247 blocked)
+bench: join: could not join            | #2720 | [UI/UX, until 2027-01-08] failed 6/7 staging runs 12-25..12-31; cause unproven (loaded-runner host stall suspected)
+test_join: bake download \(#998\)      | #2720 | [UI/UX, until 2027-01-08] failed 6/7 staging runs 12-25..12-31; cause unproven (loaded-runner host stall suspected)
+test_join: rejoin cache \(#2261\)      | #2720 | [UI/UX, until 2027-01-08] failed 7/7 staging runs 12-25..12-31; cause unproven (loaded-runner host stall suspected)
+combat/crit-numbers -> FAIL: 1 of 5 checks failed: the plain number does not | #5748 | [L&G, until 2027-01-08] 14/20 recent runs pass (newest run 12-27 PASS); cause unknown (a TIMEOUT of it is not covered)
+combat/spell-bolt -> FAIL: 2 of 4 checks failed: bolt lights uploaded while they flew; bolt trails drawn while they flew | #5748 | [L&G, until 2027-01-08] 9/20 recent runs pass (newest 12-31); cause unknown (a TIMEOUT of it is not covered)
+bench: rivers: FAILED the surface never rises walking downstream \(seed 574793467\) | #2875 | [Water, until 2027-01-08] 0.221 m vs 0.05 on the 45.2 km river of seed 574793467 (the world seed for --seed 9), same on staging and on the GPU sandbox

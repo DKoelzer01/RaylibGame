@@ -25,8 +25,14 @@ status: draft
   14 m-wide river); mist needs power > 0.15 and is then drawn by chance, more often the higher the power. Other Smoke
   and Splash bursts come from elsewhere (ambience.cpp, terraintool.cpp, main.cpp and others; fishing.cpp's local
   `Splash()` emits a water-coloured Dust), so particle kind alone does not find fall effects.
-- The roar: up to kSounding (3) audio emitters on the nearest sounding falls within 220 m (#1242, Audio_V2,
-  bed_waterfall).
+- The roar: up to kSounding (3) audio emitters on the nearest sounding falls within 220 m (#1242, `Audio_Active()`:
+  v2 with an open device; bed_waterfall).
+- S0 (#6029): a fall whose lip is inside the S0 test spot's box (while drawn: on under S0, `RAYLIBGAME_FALLS_DRAW=0` off) or the walking window
+  while it stands in for the old water (`s0world::CoverNow`) plays none of this, wet or dry (`S0HoldsFall`): no sheet,
+  foam disc, spray, mist or roar. S0 draws its own sheets in the test spot's box, else in the walking window (#5985).
+  S0's own roar (#6031, `s0sound`): bed_waterfall at the 3 nearest falls of S0's drop list, loudness from flow x
+  drop, smoothed, silent when dry. Where S0 holds the water (`s0sound::Holds`) the river sound and the old sim's flow
+  sound (watercaves.cpp) are silent too, each emitter by its own point; a window column not loaded is not held.
 - At a ledge `ChunkSampler::surface` (waterfield.cpp) does not carry a neighbour's surface into a dry open cell whose
   cell below is open ("falling, not lying there"). These sheets are driven by `RiverNetwork::Fall`, not by the water
   surface (#4179 tracks seeing water actually fall with velocity, mist and foam).

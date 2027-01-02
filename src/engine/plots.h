@@ -16,6 +16,7 @@
 #include <raylib.h>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -33,6 +34,8 @@ struct RenderContext;
 struct Frustum;
 struct NetMicro; // (#3405) the wire form of a micro edit (netproto.h); only microApplyNet needs it
 struct NetMicroBox; // (#3405) one box of a micro edit (netproto.h); only microBoxProbes needs it
+struct SectionInput; // (plotsection.h) a section's worker-mesh input; only sectionSnapshot needs it
+struct SectionMeshOut; // (plotsection.h) a section's worker-mesh result; only uploadSectionMesh needs it
 struct MicroSectionInput; // (#3405) a section's micro mesh input (micromesh.h); only microSnapshot needs it
 struct MicroSectionMesh; // (#3405) a section's micro mesh result (micromesh.h); only updateMicro's job needs it
 
@@ -101,21 +104,90 @@ enum class PartType : uint8_t {
     StationHabitat, StationStorage, StationPower,                      // (#1275) sealed 1 m station module cubes (data only so far, like Cabin)
     DockingPort,                                                       // (#1275) one cell; Part::material bit 0: 1 = open dock socket, 0 = sealed cap (marker only, no logic yet)
     TreeFarm,                                                          // (#4325) LV tree farm: an ordinary recipe machine, a sapling into logs and a sapling
+    Bearing,                                                           // (#3839) a contraption drive that turns what is in front of it (appended)
+    GantryShaft,                                                       // (#3839) the gantry's rail: a shaft a carriage rides along (appended)
+    GantryCarriage,                                                    // (#3839) a contraption drive that rides a gantry shaft with its load (appended)
+    SawHead,                                                           // (#6060) on a moving contraption, fells the grown trees it sweeps (appended)
+    SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
+    RockTug,   // (#1279) the rock tug machine: tethers and anchors Belt asteroids (rocktug.h)
+    AnchorStone,                                                       // (#6727) an anchor stone, placed near a ley node (appended)
+    StorageController, StorageDrive, StorageInterface, StorageTerminal, // (#3815) storage-network parts: data only, not machines yet
+    GlyphCrusher,                                                      // (#3794) a glyph crusher machine (appended)
+    GlyphMover,                                                        // (#3794) a glyph mover machine (appended)
     Count
 };
+// (#5678) A mode switch: LvAssembler (0 assemble, 1 disassemble) and Anvil (0 repair, 1 re-forge). The UI and the host
+// both ask this, so the two lists can never drift apart.
+inline bool PartHasModeSwitch(PartType t) { return t == PartType::LvAssembler || t == PartType::Anvil; }
+// (#6008) Which part kinds hold S0 water (s0parts). Wall: it fills its cell so that a player expects a wall. Open: water
+// passes it. AsBefore: not ruled on, so it holds as before. Holding is still per cell (a full shape or one holding the
+// cell's centre). The old water does not read this. A new PartType must join a case: the static_assert below fails until then.
+enum class S0Water : uint8_t { Unlisted, Wall, Open, AsBefore };
+constexpr S0Water PartS0Water(PartType t) {
+    switch (t) {
+        // building shapes
+        case PartType::Cube: case PartType::Block: case PartType::Slope: case PartType::Corner: case PartType::Beam2: case PartType::Beam4: case PartType::Beam8:
+        case PartType::Slab: case PartType::Panel: case PartType::Pane: case PartType::Post: case PartType::Slab2: case PartType::Slope2: case PartType::Corner2:
+        case PartType::Pane2: case PartType::Panel2: case PartType::Stair: case PartType::SlopeLow: case PartType::Brace: case PartType::Board: case PartType::ValleyRoof:
+        // doors
+        case PartType::Gate: case PartType::Hatch: case PartType::Airlock:
+        // solid machines and the steam turbine's housing
+        case PartType::Chest: case PartType::Generator: case PartType::Furnace: case PartType::Macerator: case PartType::Battery: case PartType::Kiln:
+        case PartType::CokeOven: case PartType::BlastFurnace: case PartType::Boiler: case PartType::ForgeHammer: case PartType::AlloySmelter: case PartType::SteamMacerator:
+        case PartType::OreWasher: case PartType::Centrifuge: case PartType::WaterPump: case PartType::MvGenerator: case PartType::Electrolyzer: case PartType::ChemicalReactor:
+        case PartType::Miner: case PartType::HvGenerator: case PartType::ArcFurnace: case PartType::Refinery: case PartType::PrecisionAssembler: case PartType::FusionReactor:
+        case PartType::MassDriver: case PartType::Millstone: case PartType::Saw: case PartType::Press: case PartType::LvLab: case PartType::MvLab: case PartType::HvLab:
+        case PartType::ManaSiphon: case PartType::ManaDynamo: case PartType::Distillery: case PartType::EssenceTank: case PartType::Cauldron: case PartType::SteamEngine:
+        case PartType::Dynamo: case PartType::Motor: case PartType::SteamLab: case PartType::Bloomery: case PartType::SteamAssembler: case PartType::LvAssembler:
+        case PartType::Compressor: case PartType::Cutter: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer:
+        case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: case PartType::LvBoreholeRig: case PartType::ManaMixer: case PartType::InfusionCoil:
+        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator: case PartType::RockTug: case PartType::GlyphCrusher: case PartType::GlyphMover:
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: // (#3815) solid boxes
+        // the piston's base: one full 0.5 m cell, drawn as that cube (its arm is no cell, so it holds nothing)
+        case PartType::Piston:
+            return S0Water::Wall;
+        // moving, thin and carrying parts
+        case PartType::WaterWheel: case PartType::Windmill: case PartType::Shaft: case PartType::GantryShaft: case PartType::Cogwheel: case PartType::LargeCogwheel:
+        case PartType::HandCrank: case PartType::Gearbox: case PartType::StressGauge: case PartType::Bearing: case PartType::GantryCarriage:
+        case PartType::SawHead: case PartType::Pipe: case PartType::Outlet: case PartType::Cable: case PartType::Conveyor:
+            return S0Water::Open;
+        // not ruled on (fences: coordinator-7's call)
+        case PartType::Fence: case PartType::Campfire: case PartType::RocketEngine: case PartType::FuelTank: case PartType::Cockpit: case PartType::Guidance:
+        case PartType::LandingLeg: case PartType::Farmland: case PartType::Cabin: case PartType::StationCore: case PartType::HandPump: case PartType::Torch:
+        case PartType::Snare: case PartType::Meteorite: case PartType::PressurePlate: case PartType::GasVent: case PartType::Bed: case PartType::ClaimBanner:
+        case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: case PartType::ResearchTable: case PartType::Ladder: case PartType::Lever:
+        case PartType::RuinCache: case PartType::Bellows: case PartType::Anvil: case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch:
+        case PartType::Shrine: case PartType::TransmutationCircle: case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat:
+        case PartType::Arch: case PartType::Column: case PartType::WindowFrame: case PartType::Decor: case PartType::DecorTall: case PartType::LaunchPad:
+        case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort:
+        case PartType::AnchorStone:
+            return S0Water::AsBefore;
+        case PartType::Count: break;
+    }
+    return S0Water::Unlisted;
+}
+constexpr bool AllPartsListedForS0Water() {
+    for (int t = 0; t < (int)PartType::Count; ++t)
+        if (PartS0Water((PartType)t) == S0Water::Unlisted) return false;
+    return true;
+}
+static_assert(AllPartsListedForS0Water(), "a PartType is missing from PartS0Water");
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm; }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator || t == PartType::RockTug || t == PartType::GlyphCrusher || t == PartType::GlyphMover || (t >= PartType::StorageController && t <= PartType::StorageTerminal); }
+// (#6478) A part holds items iff the factory layout gives it a Machine, which only IsMachine parts get (in/out slots);
+// the other parts reaching Machine_DrawHUD (contraption drives, bed, hatches) have no slots.
+inline bool PartHoldsItems(PartType t) { return IsMachine(t); }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
-inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
-// (#3839 C1) a part that drives a contraption body: the piston assembles and releases it (MachineInteract's E/RMB branch in buildtool.cpp)
-inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston; }
+inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig || t == PartType::GantryShaft || t == PartType::SteamTurbine || t == PartType::Alternator; } // (#1614, #1734, #2071, #3839, #5966)
+// (#3839 C1) a part that drives a contraption body (piston, bearing, gantry carriage): E on it assembles and releases (MachineInteract's E/RMB branch in buildtool.cpp)
+inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston || t == PartType::Bearing || t == PartType::GantryCarriage; }
 // (#3004) the pumps that push water into pipes: Alchemy_Update refuses an essence run on one, Waterworks_Update flood-fills it.
 inline bool IsWaterPump(PartType t) { return t == PartType::WaterPump || t == PartType::HandPump || t == PartType::RotaryPump; }
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
-inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill; }
+inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill || t == PartType::GantryShaft; }
 // (#2452) Set by the game: true when an art model (.glb, models.txt "part:<save name>") draws this part type, so the
 // plot's static mesh leaves its cells out (they still collide and are hit). Null: every part is meshed (tools, tests).
 extern bool (*gPartArtModel)(PartType t);
@@ -158,6 +230,13 @@ int BuildMaterialForItem(const char* item);  // index, or -1
 // The 24 axis-aligned rotations (index 0 = identity).
 const int* Orientation(int index);          // 3x3 integer matrix, row-major
 int RotateOrientation(int index, int axis); // turn a further 90 degrees about plot axis 0/1/2
+// (#3064) A part's conduit facing 0..3 from its orient: the world face of its local -z (N E S W), 0 when -z points up or down.
+inline int PartFacing(uint8_t orient) {
+    const int* M = Orientation(orient);
+    if (M[5] != 0) return 0;
+    const int dx = -M[2], dz = -M[8];
+    return dx == 1 ? 1 : dz == 1 ? 2 : dx == -1 ? 3 : 0;
+}
 
 struct Part {
     PartType type;
@@ -184,6 +263,16 @@ inline bool IsHatchType(PartType t) { return t == PartType::Hatch || t == PartTy
 inline bool HatchOpen(const Part& p) { return IsHatchType(p.type) && (p.material & 1); }       // (#1275) a station hatch standing open: air and people pass
 inline bool HatchShut(const Part& p) { return IsHatchType(p.type) && !(p.material & 1); }      // (#1275) shut: a solid board that holds air
 inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
+// (#5636, #5966) The rotation parts that also come in metal: Part::material 1 iron, 2 steel. Anything else is wood (older
+// worlds left the build tool's last shape material in the byte).
+inline bool IsMetalRotationType(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox; }
+inline bool IsIronPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 1; }
+inline bool IsSteelPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 2; }
+inline bool IsMetalPart(const Part& p) { return IsIronPart(p) || IsSteelPart(p); }
+const char* MetalPartItem(PartType t, int material);          // "iron_shaft", "steel_shaft", ...; nullptr: no such variant
+bool MetalPart_ItemType(const std::string& item, PartType& t, int& material); // the reverse
+constexpr Color kIronPartColor = { 150, 156, 168, 255 };
+constexpr Color kSteelPartColor = { 112, 122, 148, 255 };     // (#5966) a darker blue-grey than iron (GUESS)
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
 // A cell's solid shape in cell space [0,1]^3: the cube cut by up to two half-spaces
@@ -234,11 +323,14 @@ public:
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
     uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
     DVec3 origin;                       // body-local, the corner of cell (0,0,0)
-    Vector3 east, up, north;            // body-local unit axes: plot x, y, z
+    Vector3 east{ 1.0f, 0.0f, 0.0f }, up{ 0.0f, 1.0f, 0.0f }, north{ 0.0f, 0.0f, 1.0f }; // body-local unit axes: plot x, y, z
 
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket
     std::unordered_map<int, float> damage; // rocket parts: part index -> 0 sound .. 1 out of action (saved)
+    std::unordered_map<int, std::string> placers; // (#3361) part index -> placing player's uuid; empty/absent: scripted or unknown
+    void SetPlacer(int idx, const std::string& uuid); // empty uuid erases the entry
+    uint32_t damageVersion = 0;         // (#1275) bumped when damage changes (not by place/remove); not saved, the station air watches it
     std::unordered_map<int, FreeXform> freeX; // (#3289) furniture: part index -> its free sub-cell transform (saved)
     float air = 0.0f;                   // rocket life support: minutes of breathable air loaded (saved)
     struct CellRef { int part; CellShape shape; };
@@ -271,6 +363,7 @@ public:
     int addRun(ConduitRun run);           // Belt or Tube; next free id, 0 if invalid
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
+    bool setRunFilter(int id, const std::vector<std::string>& filter); // (#1695) a tube run's filter; false: no tube with that id
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;
@@ -292,13 +385,13 @@ public:
     static Int3 SingleCellOrigin(const Part& p, Int3 cell);
     // A beam as the single cubes it is placed as (#200): one per cell of its footprint, same material.
     static void SplitBeam(const Part& beam, std::vector<Part>& out);
-    bool canPlace(const Part& p) const;
-    int place(const Part& p);           // part index, or -1 if blocked
+    bool canPlace(const Part& p, bool existing = false) const; // existing: re-placing a part already there skips the conduit refusal
+    int place(const Part& p, bool existing = false);           // part index, or -1 if blocked
     // (#3839) Put a part back into its own slot: idx must be a dead slot (type Count). False, plot untouched, when the slot
     // is live or out of range or the part is blocked. place() only ever appends; a lifted body keeps its indices with this.
     bool restore(int idx, const Part& p);
     bool putAt(int idx, const Part& p); // (#3839) restore, padding the plot with dead slots up to idx first
-    int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
+    int placeFree(const Part& p, const FreeXform& x, bool existing = false); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
     // (#3289) The pose of the part at `cell` when its drawn cube leaves the grid cube, else null. The mesher culls no face
     // against such a cell. Collision and picking stay on the grid cell.
     const FreeXform* freeMovedAt(Int3 cell) const;
@@ -317,9 +410,11 @@ public:
     int partCount() const { return livePartCount; }
     int sectionCount() const;      // (#3564) sections the plot has (built or not)
     int dirtySectionCount() const; // (#3564) sections waiting for a rebuild
+    int microPending() const; // microDirty.size() + inflight in microJobs (locked on microJobs->m) + 1 if microAllDirty && !micro.empty()
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
     void farTiles(std::unordered_set<Int3>& out) const; // (#3564 B) add Plot::farTiles: the tiles this plot's section centres fall in
+    std::unordered_set<Int3> farStale; // (#5492) sections touched since PlotFarSync last read them
 
     // (#3652) The occupied cells of the section under this key (kept by place / remove), or nullptr when the plot
     // has no section under the key. Main-thread readers.
@@ -354,8 +449,16 @@ public:
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     int microTriangles() const; // (#3405) triangles in the built micro meshes
     int microFarTriangles() const; // (#3405) triangles in the built far LOD micro meshes
-    void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
+    void remeshAll();          // (#2452) every section rebuilt at its next draw
+    // (#5690) The sections holding a cell of a part `changed` says yes to (an art model came or went). Asks every cell's part.
+    void remeshWhere(const std::function<bool(const Part&)>& changed);
     void rebuildNow(const PlanetField* field) { rebuildDirty(field); } // (#3244 E8) benches: the dirty sections' mesh pass, synchronous, main thread
+    // Worker-mesh test hooks (public: free tests cannot call private).
+    struct SectionMeshCapture { std::vector<float> pos, nrm, sky; std::vector<unsigned char> col; std::vector<std::pair<size_t, size_t>> glassRanges; };
+    void testBuildSection(Int3 key, SectionMeshCapture* capture) { buildSection(key, sections[key], sections[key].cells, nullptr, capture); }
+    bool testSectionSnapshot(Int3 key, const PlanetField* field, SectionInput& out) const { return sectionSnapshot(key, field, out); }
+    std::vector<Int3> testSectionKeys() const { std::vector<Int3> keys; for (const auto& kv : sections) keys.push_back(kv.first); return keys; }
+    uint32_t testSectionGen(Int3 key) const { auto it = sections.find(key); return it == sections.end() ? 0 : it->second.gen; }
     ~Plot();
 
     // Collision: push a sphere (body-local centre, radius in m) out of parts; returns true and the
@@ -398,11 +501,14 @@ private:
     void growMicroBox(Int3 c); // (#3405) the micro box over the cells holding bits (grow only)
     void rebuildBox();
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
-    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; std::vector<Int3> cells; uint32_t version = 0; }; // cells: (#3564) the occupied cells of this section (kept by place / remove); version: (#3652) the plot version at its last change
+    // Worker-mesh generation state: edit ++gen | snapshot dirty=false,pending=true,erase dirtyKeys | drain one per key, newer replaces, drop gen<=drawnGen | upload only gen>drawnGen, drawnGen=gen, pending=(drawnGen!=gen) | rebuildNow/inline/empty ++gen first, drawnGen=gen, pending=false.
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; bool built = false; std::vector<Int3> cells; uint32_t version = 0; uint32_t gen = 0; uint32_t drawnGen = 0; bool pending = false; }; // cells: (#3564) the occupied cells of this section (kept by place / remove); version: (#3652) the plot version at its last change
+    struct SectionDone { Int3 key; uint32_t gen; std::shared_ptr<SectionMeshOut> out; };
     std::unordered_map<Int3, Section> sections;
     std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
     std::vector<SectionChange> sectionRing; // (#3652) bounded ring of touched sections: kSectionRingCapacity entries, oldest overwritten
     uint64_t ringCount = 0;                 // (#3652) entries appended in total; entry n lives in slot n % kSectionRingCapacity
+    friend void PlotFarSync(FarTileCache&, Plot&, const std::unordered_set<Int3>&, std::unordered_set<Int3>&); // (#5492)
     friend class PlotSet; // (#3652) adopt sets ringFloor with the version bump
     uint32_t ringFloor = 0;                 // (#3652) versions <= this are no longer held: writers that name no section bump it, cursors below read lost
     void touchSection(Int3 key); // makes the section if needed and marks it dirty (adds it to dirtyKeys once)
@@ -411,16 +517,30 @@ private:
     // Every dirty section in one pass over the cells. `field` (the body's, when it is a planet) gives each
     // cell its sky exposure (#216: parts underground took full sky light).
     void rebuildDirty(const PlanetField* field = nullptr);
-    void buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field);
+    void buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field, const SectionMeshCapture* capture = nullptr);
+    bool sectionSnapshot(Int3 key, const PlanetField* field, SectionInput& out) const;
+    void uploadSectionMesh(Int3 key, Section& s, const SectionMeshOut& out, uint32_t gen);
     // (#3405) The micro meshes: built off the main thread (the job holds the state by shared_ptr, so a destroyed plot just
     // drops its results), uploaded here at the next draw.
     struct MicroJobState;
     std::shared_ptr<MicroJobState> microJobs;
+    struct SectionJobState;
+    std::shared_ptr<SectionJobState> sectionJobs;
+    std::vector<SectionDone> sectionReady;
     std::unordered_map<Int3, Mesh> microMeshes;
     std::unordered_map<Int3, Mesh> microFarMeshes; // (#3405) the same sections downsampled, drawn past 48 m
     std::unordered_map<Int3, int> microLod; // (#3405) the last draw's micro LOD per section, so drawDepth (no eye) picks the mesh draw used
     void updateMicro(const PlanetField* field);
 };
+
+// (#5690) Main-thread section meshing per body per draw pass (ms); one section may overrun it.
+constexpr double kPlotMeshBudgetMs = 12.0;
+// First-build cap per meshDirty call (#6693); remeshes of built sections are not counted.
+constexpr int kPlotFirstBuildsPerFrame = 4;
+// What Planetoid::draw spends. Screenshot runs (--shot-*, --test-*, scenarios outside perf/) set it to
+// kPlotMeshNoBudget, so a picture never shows a half-meshed plot.
+constexpr double kPlotMeshNoBudget = 1e30;
+inline double gPlotMeshBudgetMs = kPlotMeshBudgetMs;
 
 // All plots of one body.
 class PlotSet {
@@ -436,7 +556,7 @@ public:
     // (#5422) A new plot a player founds at a body-local point: createAt with the next id, then MarkFounded.
     Plot* found(Vector3 bodyLocal, Vector3 facing = {});
     // (#5422) Give a plot the next founding number (one that has a number keeps it). The number stays with the plot through
-    // release / adopt (launch, land, dock), which change its id. Only the host's numbers count: clients don't get them.
+    // release / adopt (launch, land, dock), which change its id. Only the host's numbers count: a client's are the join blob's copy.
     static void MarkFounded(Plot& plot);
     // (#5422) The players' plots of this body, first founded first. Empty plots are left out (save drops them).
     std::vector<const Plot*> playerPlots() const;
@@ -445,11 +565,21 @@ public:
     int partCount() const;
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
     // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan.
-    // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
-    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
+    // founded (#5422): write the founding numbers (false leaves them out); the join blob writes them (#5576)
+    // blank (#5927): write emptied plots and their dead slots too (the join blob: a joiner needs their ids and part indices)
+    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true, bool blank = false) const;
     bool load(FILE* f);
+    // (#5690) Main thread, once a frame before the plots draw: rebuild dirty sections, nearest to eye (render space)
+    // first, until budgetMs is spent (one at least). The rest keep their old mesh, or none, until a later frame.
+    void meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
+    const FarTileCache* farCache() const { return far.get(); } // (#5601) tests: whether a released plot is still held in the far cache
+    FarTileCache* farCache() { return far.get(); } // (#5601) non-const: bakeTile is non-const (job thread)
+    const std::unordered_set<Int3>* farPending() const; // (#5601) tests: tiles queued for re-bake; nullptr when no far jobs yet
 private:
+    // (#5870) The far passes (plotfar.h) read `far` from the set itself: the cache lives and dies with its PlotSet.
+    friend void PlotSetFarDraw(const PlotSet&, const Planetoid&, const RenderContext&);
+    friend void PlotSetFarDepth(const PlotSet&, const Planetoid&, const RenderContext&);
     uint32_t nextId = 1;
     std::shared_ptr<FarTileCache> far; // (#3564 B) lazy, like Plot::microJobs
     struct FarJobState; // add PlotSet::FarJobState
@@ -460,8 +590,12 @@ private:
 float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal);
 
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
-struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0, farCellsRead = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
 PlotStats& Plot_Stats();
+
+// (#5492) Main thread: bring `cache`'s copy of one plot up to the plot, the tiles that need a new bake added to
+// `dirtyOut`. PlotSet::farUpdate's per-plot step, on its own so a test can count what an edit reads without GL.
+void PlotFarSync(FarTileCache& cache, Plot& p, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut);
 
 // (#3564) Plot-section cull: the section's centre in plot metres, the sphere holding it, and the test both
 // passes run per section. A null frustum culls nothing.
@@ -477,6 +611,7 @@ constexpr int kRegionSections = 4;   // sections per region edge
 Int3 Plot_RegionOf(Int3 sectionKey); // region of a section key: floor-divide each axis by kRegionSections
 Int3 Plot_RegionOfCell(Int3 cell);   // region of a cell: Plot_RegionOf of its section (kSectionCells = 16)
 
+long Plot_SkyCellReads(); // (#5492) reads of a plot's cell map by section builds' light probes, only growing (main thread)
 bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
 void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 

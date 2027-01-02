@@ -27,6 +27,8 @@ std::string SpellLibrary_Text(const SpellLibrary& lib);
 void SpellLibrary_SetText(SpellLibrary& lib, const std::string& text); // replaces the list; bad lines are skipped
 
 SpellLibrary& SpellLibrary_Personal(const std::string& uuid);
+// Continuing a world as its owner on another PC: move the whole library from oldUuid to newUuid (overwriting it).
+void SpellLibrary_ReplacePlayer(const std::string& oldUuid, const std::string& newUuid);
 SpellLibrary& SpellLibrary_Team(int team);
 std::string SpellLibrary_TeamText(int team);                        // the team store's section
 void SpellLibrary_SetTeamText(int team, const std::string& text);

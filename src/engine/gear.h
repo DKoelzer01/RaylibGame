@@ -20,7 +20,7 @@ constexpr unsigned kInactiveColour = 0x787878;
 constexpr float kMaxOver = 1.1f;                                    // a read value is clamped to max(hi0,hi7) * this
 }
 struct GearAffix { std::string id; int milli = 0; };
-struct GearRow { std::string id, group, text; std::vector<std::string> kinds; int minRarity = 0, weight = 0; bool live = false; float scale = 1, lo0 = 0, hi0 = 0, lo7 = 0, hi7 = 0; };
+struct GearRow { std::string id, group, text; std::vector<std::string> kinds; int minRarity = 0, weight = 0, minTier = 0; bool live = false; float scale = 1, lo0 = 0, hi0 = 0, lo7 = 0, hi7 = 0; };
 struct GearMods { std::map<std::string, float> v; float get(const std::string& id) const; };  // 0 when absent
 struct GearRng { virtual ~GearRng() {} virtual double next() = 0; };  // uniform [0,1)
 struct GearSplitMix : GearRng { uint64_t state; explicit GearSplitMix(uint64_t seed) : state(seed) {} double next() override; };

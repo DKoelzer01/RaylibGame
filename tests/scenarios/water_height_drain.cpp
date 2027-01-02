@@ -49,7 +49,8 @@ SCENARIO("water/height-surface-drain") {
     s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "3", "--frames", "400" };
     s.timeout = 180.0;
     s.needsRender = true;
-    if (!Marched()) s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" } };
+    s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #5749: pinned to the old start; the scored start (#1883) moves the ground the basin is carved on
+    if (!Marched()) s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" }, { "RAYLIBGAME_SPAWN_SCORE", "0" } };
     s.step("carve a basin", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;

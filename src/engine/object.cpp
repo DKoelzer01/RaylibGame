@@ -8,6 +8,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include "terrainlayers.h"
+#include "terrainarena.h" // (#5241) TexOriginPeriod / WrapTexOrigin
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -85,8 +86,41 @@ void GameObject::drawDepthOnly(const RenderContext& ctx) {
 // Chunk
 // ---------------------------------------------------------------------------------------------
 
+std::vector<Chunk*>& Chunk::waterCached() {
+    static std::vector<Chunk*>* list = new std::vector<Chunk*>(); // never destroyed: a chunk may be freed during exit
+    return *list;
+}
+
+void Chunk::setWaterCache(std::shared_ptr<const ChunkWaterCache> cache) {
+    std::vector<Chunk*>& list = waterCached();
+    if (cache && !waterCache_) {
+        waterCachedAt = list.size();
+        list.push_back(this);
+    } else if (!cache && waterCache_) {
+        Chunk* last = list.back();
+        list[waterCachedAt] = last;
+        last->waterCachedAt = waterCachedAt;
+        list.pop_back();
+    }
+    waterCache_ = std::move(cache);
+}
+
+// Downwards: a removal moves the last entry, which is at or above the cursor or was already visited, so no chunk listed
+// when the pass started is missed; chunks added during a pass wait for the next one.
+size_t Chunk::sweepWaterCaches(double now, size_t cursor, size_t count) {
+    std::vector<Chunk*>& list = waterCached();
+    cursor = std::min(cursor, list.size());
+    for (; cursor > 0 && count > 0; --count) {
+        Chunk* c = list[--cursor];
+        if (!c->waterBusy && now - c->waterDrawnAt > 5.0) c->setWaterCache(nullptr);
+    }
+    return cursor;
+}
+
 Chunk::~Chunk() {
+    setWaterCache(nullptr);
     wanted->store(0);
+    dropStaged();
     releaseMesh();
     if (transFading.vaoId > 0) UnloadMesh(transFading);
 }
@@ -131,22 +165,26 @@ static T* CopyToRaylib(const std::vector<T>& v) {
 
 // The water surface from a build (full or water-only): every fluid surface in this node (may exist without any
 // terrain surface: open sea). A vertex's second texcoord is its fluid kind (#360).
-void Chunk::uploadWater(const ChunkMeshData& data) {
-    if (waterMesh.vaoId > 0) UnloadMesh(waterMesh);
-    waterMesh = Mesh{};
-    waterSeq = data.waterSeq;
-    waterHandVerts = data.waterPositions.empty() ? 0 : data.waterHandVerts;
+void Chunk::uploadWaterInto(Mesh& target, const ChunkMeshData& data, int& handVerts) {
+    if (target.vaoId > 0) UnloadMesh(target);
+    target = Mesh{};
+    handVerts = data.waterPositions.empty() ? 0 : data.waterHandVerts;
     if (data.waterPositions.empty()) return;
-    waterMesh.vertexCount = (int)(data.waterPositions.size() / 3);
-    waterMesh.triangleCount = (int)(data.waterIndices.size() / 3);
-    waterMesh.vertices = CopyToRaylib(data.waterPositions);
-    waterMesh.normals = CopyToRaylib(data.waterNormals);
-    if (!data.waterDepth.empty()) waterMesh.texcoords = CopyToRaylib(data.waterDepth);
-    if (!data.waterFlow.empty()) waterMesh.colors = CopyToRaylib(data.waterFlow); // the current (#361)
-    waterMesh.indices = CopyToRaylib(data.waterIndices);
+    target.vertexCount = (int)(data.waterPositions.size() / 3);
+    target.triangleCount = (int)(data.waterIndices.size() / 3);
+    target.vertices = CopyToRaylib(data.waterPositions);
+    target.normals = CopyToRaylib(data.waterNormals);
+    if (!data.waterDepth.empty()) target.texcoords = CopyToRaylib(data.waterDepth);
+    if (!data.waterFlow.empty()) target.colors = CopyToRaylib(data.waterFlow); // the current (#361)
+    target.indices = CopyToRaylib(data.waterIndices);
     GpuMemTag gmWater_("water"); // VRAM accounting (#302)
-    UploadMesh(&waterMesh, false);
-    if (waterMesh.vaoId > 0) DropCpuVertexData(waterMesh);
+    UploadMesh(&target, false);
+    if (target.vaoId > 0) DropCpuVertexData(target);
+}
+
+void Chunk::uploadWater(const ChunkMeshData& data) {
+    uploadWaterInto(waterMesh, data, waterHandVerts);
+    waterSeq = data.waterSeq;
 }
 
 constexpr unsigned char kPatManaField = 25; // parts.fs pattern id for a mana-field shell (#2581)
@@ -172,29 +210,129 @@ static void FillTranslucentColours(std::vector<unsigned char>& colors, const flo
 
 // (#2581) The translucent ground's shell. Its vertex colour carries the parts shader's pattern id for a mana field in
 // alpha (parts.fs kPatManaField) and the field's tint (FillTranslucentColours).
-void Chunk::uploadTranslucent(const ChunkMeshData& data) {
+void Chunk::uploadTranslucentInto(Mesh& target, const ChunkMeshData& data) {
+    if (target.vaoId > 0) UnloadMesh(target);
+    target = Mesh{};
     if (data.transIndices.empty()) return;
-    transMesh.vertexCount = (int)(data.transPositions.size() / 3);
-    transMesh.triangleCount = (int)(data.transIndices.size() / 3);
-    transMesh.vertices = CopyToRaylib(data.transPositions);
-    transMesh.normals = CopyToRaylib(data.transNormals);
+    target.vertexCount = (int)(data.transPositions.size() / 3);
+    target.triangleCount = (int)(data.transIndices.size() / 3);
+    target.vertices = CopyToRaylib(data.transPositions);
+    target.normals = CopyToRaylib(data.transNormals);
     std::vector<unsigned char> colors;
-    FillTranslucentColours(colors, data.transPositions.data(), transMesh.vertexCount, data.planetoidId, data.key);
-    transMesh.colors = CopyToRaylib(colors);
+    FillTranslucentColours(colors, data.transPositions.data(), target.vertexCount, data.planetoidId, data.key);
+    target.colors = CopyToRaylib(colors);
     // (#2775) texcoord y = 1 on the ground (parts.vs: fragSun 0): parts.fs mode 2 fades the shell out towards the ground, so
     // its rim (where the mirrored density bends its normals into grazing, fresnel-bright fins) ends softly.
-    if (data.transGround.size() == (size_t)transMesh.vertexCount) {
-        std::vector<float> uv((size_t)transMesh.vertexCount * 2, 0.0f);
-        for (int v = 0; v < transMesh.vertexCount; ++v) uv[(size_t)v * 2 + 1] = data.transGround[v];
-        transMesh.texcoords = CopyToRaylib(uv);
+    if (data.transGround.size() == (size_t)target.vertexCount) {
+        std::vector<float> uv((size_t)target.vertexCount * 2, 0.0f);
+        for (int v = 0; v < target.vertexCount; ++v) uv[(size_t)v * 2 + 1] = data.transGround[v];
+        target.texcoords = CopyToRaylib(uv);
     }
-    transMesh.indices = CopyToRaylib(data.transIndices);
+    target.indices = CopyToRaylib(data.transIndices);
     GpuMemTag gmTrans_("translucent ground"); // VRAM accounting (#302)
-    UploadMesh(&transMesh, false);
-    if (transMesh.vaoId > 0) DropCpuVertexData(transMesh);
+    UploadMesh(&target, false);
+    if (target.vaoId > 0) DropCpuVertexData(target);
+}
+
+void Chunk::uploadTranslucent(const ChunkMeshData& data) {
+    uploadTranslucentInto(transMesh, data);
+}
+
+void Chunk::dropStaged() {
+    TerrainArena_Free(stagedArena);
+    stagedArena = ArenaAlloc{};
+    if (stagedMesh.vaoId > 0) UnloadMesh(stagedMesh);
+    if (stagedWater.vaoId > 0) UnloadMesh(stagedWater);
+    if (stagedTrans.vaoId > 0) UnloadMesh(stagedTrans);
+    stagedMesh = Mesh{}; stagedWater = Mesh{}; stagedTrans = Mesh{};
+    Foliage_Release(stagedGrass); // Foliage_Release resets stagedGrass itself
+    hasStaged = false;
+    stagedHasTrans = false;
+    stagedHasSurface = false;
+    stagedWaterCache.reset();
+}
+
+bool Chunk::stageMesh(const ChunkMeshData& data) {
+    dropStaged();
+    stagedHasSurface = !data.positions.empty();
+    if (stagedHasSurface) {
+        if (TerrainArena_Available()) {
+            stagedArena = TerrainArena_Upload(data);
+            if (!stagedArena.valid()) return false; // arena full: nothing staged yet
+        } else {
+            stagedMesh.vertexCount = (int)(data.positions.size() / 3);
+            stagedMesh.triangleCount = (int)(data.indices.size() / 3);
+            stagedMesh.vertices = CopyToRaylib(data.positions);
+            stagedMesh.normals = CopyToRaylib(data.normals);
+            stagedMesh.colors = CopyToRaylib(data.colors);
+            if (!data.texcoords.empty()) stagedMesh.texcoords = CopyToRaylib(data.texcoords);
+            if (!data.texcoords2.empty()) stagedMesh.texcoords2 = CopyToRaylib(data.texcoords2);
+            if (!data.tangents.empty()) stagedMesh.tangents = CopyToRaylib(data.tangents);
+            stagedMesh.indices = CopyToRaylib(data.indices);
+            GpuMemTag gm147_("terrain chunks"); // VRAM accounting (#302)
+            UploadMesh(&stagedMesh, false);
+            if (stagedMesh.vaoId > 0) DropCpuVertexData(stagedMesh);
+        }
+    }
+    stagedWaterSeq = data.waterSeq;
+    stagedWaterHandVerts = data.waterHandVerts;
+    stagedEditRev = data.editRev;
+    stagedVersion = data.version;
+    stagedWaterCache = data.waterCache;
+    uploadWaterInto(stagedWater, data, stagedWaterHandVerts); // always, even if older: commit re-tests
+    stagedHasTrans = !data.transIndices.empty();
+    if (stagedHasTrans) uploadTranslucentInto(stagedTrans, data);
+    Foliage_Upload(stagedGrass, data.grass);
+    hasStaged = true;
+    return true;
+}
+
+void Chunk::commitStaged() {
+    if (!hasStaged) return;
+    const bool keepWater = stagedWaterSeq < waterSeq;
+    // (#2775) A field gone from this node (expired): its shell dissolves instead of vanishing in one frame.
+    if (transMesh.vaoId > 0 && !stagedHasTrans) {
+        if (transFading.vaoId > 0) UnloadMesh(transFading);
+        transFading = transMesh;
+        transFadeT0 = SimTime(); // (#2840) game time: a headless run steps faster than the wall clock
+        transMesh = Mesh{};
+    }
+    // (#4869) The arena slot (or own mesh) changes below, on several return paths: the body's flat record follows.
+    struct SyncRec {
+        Chunk& c;
+        ~SyncRec() {
+            Planetoid* p = static_cast<Planetoid*>(c.parent);
+            const size_t i = (size_t)c.drawIndex;
+            if (p && i < p->drawRecs.size() && i < p->drawList.size() && p->drawList[i] == &c) p->drawRecs[i] = c.drawRec();
+        }
+    } syncRec{ *this };
+    releaseMesh(keepWater);
+    setWaterCache(stagedWaterCache);
+    if (keepWater) { waterDirty = true; waterMag = 255; waterDirtySince = GetTime(); }
+    else {
+        waterMesh = stagedWater; stagedWater = Mesh{}; // raylib Mesh move is a copy: clear the staged copy
+        waterSeq = stagedWaterSeq;
+        waterHandVerts = stagedWaterHandVerts;
+    }
+    grass = stagedGrass; stagedGrass = FoliageGpu{}; // same for FoliageGpu: clear the staged copy
+    transMesh = stagedTrans; stagedTrans = Mesh{};
+    if (stagedHasSurface) {
+        const bool hadArena = stagedArena.valid();
+        arena = stagedArena; stagedArena = ArenaAlloc{};
+        if (!hadArena) { mesh = stagedMesh; stagedMesh = Mesh{}; }
+    }
+    ready = true;
+    drawnVersion = stagedVersion;
+    hasStaged = false;
+    stagedHasTrans = false;
+    stagedHasSurface = false;
+    stagedWaterCache.reset();
 }
 
 void Chunk::setMesh(const ChunkMeshData& data) {
+    if (stageMesh(data)) { commitStaged(); return; }
+    dropStaged();
+    // Fallback (stageMesh failed, e.g. arena full): the original body, verbatim.
     ready = true;
     // Water a water-only rebuild meshed from a newer snapshot stays (this build saw older water); it is redrawn
     // against the new terrain soon (waterDirty).
@@ -207,8 +345,17 @@ void Chunk::setMesh(const ChunkMeshData& data) {
         transFadeT0 = SimTime(); // (#2840) game time: a headless run steps faster than the wall clock
         transMesh = Mesh{};
     }
+    // (#4869) The arena slot (or own mesh) changes below, on several return paths: the body's flat record follows.
+    struct SyncRec {
+        Chunk& c;
+        ~SyncRec() {
+            Planetoid* p = static_cast<Planetoid*>(c.parent);
+            const size_t i = (size_t)c.drawIndex;
+            if (p && i < p->drawRecs.size() && i < p->drawList.size() && p->drawList[i] == &c) p->drawRecs[i] = c.drawRec();
+        }
+    } syncRec{ *this };
     releaseMesh(keepWater);
-    waterCache = data.waterCache;
+    setWaterCache(data.waterCache);
     // A change it must show (the kept water is cut by the old terrain): not held back by the coarse nodes' gate (#381 review).
     if (keepWater) { waterDirty = true; waterMag = 255; waterDirtySince = GetTime(); }
     else uploadWater(data);
@@ -300,16 +447,23 @@ void ChunkBatch::draw(const Mesh& mesh, const Matrix& model) {
     else rlDrawVertexArray(0, mesh.vertexCount);
 }
 
+void ChunkBatch::drawPart(const Mesh& mesh, const Matrix& model, int first, int count) {
+    const int* locs = material.shader.locs;
+    if (locs[SHADER_LOC_MATRIX_MODEL] != -1) rlSetUniformMatrix(locs[SHADER_LOC_MATRIX_MODEL], model);
+    if (locs[SHADER_LOC_MATRIX_MVP] != -1) rlSetUniformMatrix(locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(model, viewProjection));
+    if (rlEnableVertexArray(mesh.vaoId)) rlDrawVertexArray(first, count);
+}
+
 void Chunk::drawChunk(const RenderContext& ctx, const Matrix& m) {
     if (!isActive || !hasMesh() || !ctx.terrainMaterial) return;
     if (!visible(ctx, m)) return;
     // Per-chunk uniforms. Both stay small far from a body's centre: the texturing origin is the
-    // chunk origin wrapped to the texture's repeat (computed in double, so neighbouring chunks still
-    // line up), and the clip bound is relative to the chunk.
+    // chunk origin wrapped to the long period (#5241, computed in double, so neighbouring chunks still
+    // line up; lighting.vs folds it back to the texture repeat for fragTexPos), and the clip bound is
+    // relative to the chunk.
     const Vector3 o = key.origin();
-    const double period = 1.0 / std::max(ctx.texScale, 1e-6f);
-    auto wrap = [period](float v) { return (float)(fmod(fmod((double)v, period) + period, period)); };
-    const Vector3 texOrigin = { wrap(o.x), wrap(o.y), wrap(o.z) };
+    const double period = TexOriginPeriod(ctx.texScale);
+    const Vector3 texOrigin = { (float)WrapTexOrigin(o.x, period), (float)WrapTexOrigin(o.y, period), (float)WrapTexOrigin(o.z, period) };
     const Vector3 clip = { clipMax.x - o.x, clipMax.y - o.y, clipMax.z - o.z }; // 1e30 stays "no clip"
     if (arena.valid()) {
         return; // arena chunks are queued and drawn by their body (Planetoid::draw), never one at a time
@@ -326,7 +480,25 @@ void Chunk::drawChunk(const RenderContext& ctx, const Matrix& m) {
     if (ctx.drawCalls) (*ctx.drawCalls)++;
 }
 
-float Chunk::lodFade(double now) const {
+DrawRec Chunk::drawRec() const {
+    DrawRec r;
+    r.half = key.size() * 0.5f;
+    r.mid = Vector3AddValue(key.origin(), r.half);
+    r.clip = clipLocal();
+    r.slot = arena.valid() ? arena.slot : -1;
+    r.fadeT0 = fadeT0;
+    r.fadeOut = fadeOut;
+    r.active = isActive;
+    r.ownMesh = mesh.vaoId > 0;
+    return r;
+}
+
+void Planetoid::syncDrawRecs() {
+    drawRecs.resize(drawList.size());
+    for (size_t i = 0; i < drawList.size(); ++i) { drawList[i]->drawIndex = (int)i; drawRecs[i] = drawList[i]->drawRec(); }
+}
+
+float Chunk::LodFade(double fadeT0, bool fadeOut, double now) {
     if (fadeT0 < 0.0) return 0.0f;
     const float t = (float)((now - fadeT0) / kLodFadeSeconds);
     if (t >= 1.0f) return fadeOut ? -0.9999f : 0.0f; // done: an outgoing node is gone (until the list drops it), a new one whole
@@ -385,6 +557,37 @@ void Chunk::drawGrass(const RenderContext& ctx, const Matrix& m) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include <memory>
+// (#4869) The flat records follow drawList's order and each chunk's state.
+TEST(DrawRecs, MirrorTheDrawListInOrder) {
+    auto body = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 44u, 60000.0f);
+    Chunk a, b;
+    a.key = { 0, 1, -2, 3 };
+    b.key = { 2, -1, 0, 1 };
+    a.arena.slot = 7; a.arena.iCount = 3;
+    b.clipMax = { b.key.origin().x + 5.0f, 1e30f, 1e30f };
+    b.fadeT0 = 10.0; b.fadeOut = true;
+    body->drawList = { &b, &a };
+    body->syncDrawRecs();
+    ASSERT_EQ(body->drawRecs.size(), 2u);
+    const DrawRec &rb = body->drawRecs[0], &ra = body->drawRecs[1];
+    EXPECT_EQ(b.drawIndex, 0);
+    EXPECT_EQ(a.drawIndex, 1);
+    EXPECT_EQ(ra.slot, 7);
+    EXPECT_EQ(rb.slot, -1);
+    EXPECT_EQ(rb.half, b.key.size() * 0.5f);
+    EXPECT_EQ(rb.mid.x, b.key.origin().x + rb.half);
+    EXPECT_EQ(rb.mid.z, b.key.origin().z + rb.half);
+    EXPECT_EQ(rb.clip.x, b.clipLocal().x);
+    EXPECT_EQ(rb.clip.y, b.clipLocal().y);
+    EXPECT_TRUE(rb.fadeOut);
+    EXPECT_EQ(Chunk::LodFade(rb.fadeT0, rb.fadeOut, 10.1), b.lodFade(10.1));
+    EXPECT_LT(b.lodFade(10.1), 0.0f);
+    body->drawList.clear();
+    body->syncDrawRecs();
+    EXPECT_TRUE(body->drawRecs.empty());
+    a.arena = {}; // never allocated: nothing to free
+}
+
 static Color TestShellTint(int kind) { return { (unsigned char)(100 + kind), 7, 9, 255 }; }
 TEST(TranslucentShell, EachVertexTakesTheTintOfTheFieldItLiesOn) {
     ConjuredField_Clear();
@@ -406,5 +609,40 @@ TEST(TranslucentShell, EachVertexTakesTheTintOfTheFieldItLiesOn) {
     EXPECT_EQ(colors[4], 105); EXPECT_EQ(colors[7], 25);
     ConjuredField_SetShellTint(nullptr);
     ConjuredField_Clear();
+}
+
+// (#4867) The water-cache sweep walks only the chunks that hold one.
+TEST(WaterCacheSweep, DropsOnlyUndrawnIdleCachesInOnePassOfSlices) {
+    const size_t before = Chunk::waterCachedCount();
+    std::vector<std::unique_ptr<Chunk>> chunks;
+    for (int i = 0; i < 40; ++i) {
+        chunks.push_back(std::make_unique<Chunk>());
+        chunks[i]->setWaterCache(std::make_shared<ChunkWaterCache>());
+        chunks[i]->waterDrawnAt = i % 4 == 0 ? 99.0 : 0.0; // drawn 1 s ago : long ago
+        chunks[i]->waterBusy = i % 4 == 1;
+    }
+    chunks[0]->setWaterCache(std::make_shared<ChunkWaterCache>()); // a replaced cache is listed once
+    chunks.push_back(std::make_unique<Chunk>());                  // never had one: not listed
+    ASSERT_EQ(Chunk::waterCachedCount(), before + 40);
+    size_t cursor = Chunk::waterCachedCount();
+    while (cursor > 0) cursor = Chunk::sweepWaterCaches(100.0, cursor, 3);
+    for (int i = 0; i < 40; ++i) EXPECT_EQ(chunks[i]->waterCache() != nullptr, i % 4 < 2) << i;
+    EXPECT_EQ(Chunk::waterCachedCount(), before + 20);
+    chunks.clear(); // a freed chunk leaves the list
+    EXPECT_EQ(Chunk::waterCachedCount(), before);
+}
+
+TEST(WaterCacheSweep, ChunksFreedBetweenSlicesDoNotHideTheRest) {
+    const size_t before = Chunk::waterCachedCount();
+    std::vector<std::unique_ptr<Chunk>> chunks;
+    for (int i = 0; i < 20; ++i) {
+        chunks.push_back(std::make_unique<Chunk>());
+        chunks[i]->setWaterCache(std::make_shared<ChunkWaterCache>());
+    }
+    size_t cursor = Chunk::sweepWaterCaches(100.0, Chunk::waterCachedCount(), 5);
+    chunks[2].reset(); // one still to visit
+    chunks[7].reset();
+    while (cursor > 0) cursor = Chunk::sweepWaterCaches(100.0, cursor, 5);
+    EXPECT_EQ(Chunk::waterCachedCount(), before);
 }
 #endif

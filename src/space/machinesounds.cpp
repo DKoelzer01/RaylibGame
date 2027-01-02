@@ -1,6 +1,7 @@
 #include "machinesounds.h"
 
 #include "audio.h"
+#include "spacesounds.h"
 #include "factory.h"
 #include "multiblock.h"
 #include "net.h"
@@ -14,6 +15,9 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <fstream>
+#include <utility>
+#include <vector>
 #include <cmath>
 #include <cstring>
 #include <numeric>
@@ -25,9 +29,9 @@ const char* MachineSound_Hum(PartType t) {
         case PartType::Boiler: case PartType::SteamMacerator: case PartType::ForgeHammer: case PartType::AlloySmelter: return "hum_steam";
         // (#5253) steam and rotation age; LV and above; magic and alchemy (the cauldron has its own fire)
         case PartType::Bloomery: case PartType::Cauldron: return "hum_fire";
-        case PartType::SteamEngine: case PartType::SteamLab: case PartType::Bellows: return "hum_steam";
+        case PartType::SteamEngine: case PartType::SteamTurbine: case PartType::SteamLab: case PartType::Bellows: return "hum_steam";
         case PartType::Dynamo: case PartType::Motor: case PartType::LvAssembler: case PartType::Compressor: case PartType::Cutter: case PartType::LvLab: return "hum_lv";
-        case PartType::MvLab: return "hum_mv";
+        case PartType::MvLab: case PartType::Alternator: return "hum_mv";
         case PartType::HvLab: return "hum_hv";
         case PartType::SteamAssembler: return "mech_press";
         case PartType::ManaSiphon: case PartType::ManaDynamo: case PartType::Distillery: case PartType::ManaMixer: case PartType::InfusionCoil:
@@ -38,7 +42,7 @@ const char* MachineSound_Hum(PartType t) {
         case PartType::HvGenerator: case PartType::ArcFurnace: case PartType::Refinery: case PartType::PrecisionAssembler: return "hum_hv";
         case PartType::FusionReactor: case PartType::MassDriver: return "hum_ev";
         // (#1269, #1270) mechanical power: transmission clatter, and each rotation machine and source its own voice
-        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::Gearbox: case PartType::HandCrank: return "mech_gears";
+        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::Gearbox: case PartType::HandCrank: case PartType::GantryShaft: return "mech_gears";
         case PartType::Millstone: return "mech_millstone";
         case PartType::Saw: return "mech_saw";
         case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::BoreholeRig: return "mech_press"; // (#2071) the rig's bit strokes as a press (the user confirmed, 2026-11-28)
@@ -50,7 +54,7 @@ const char* MachineSound_Hum(PartType t) {
 }
 
 bool MachineSound_IsTransmission(PartType t) {
-    return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox || t == PartType::HandCrank;
+    return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox || t == PartType::HandCrank || t == PartType::GantryShaft;
 }
 
 float MachineSound_RpmPitch(float rpm) {
@@ -62,7 +66,7 @@ float MachineSound_RatePitch(float rate) {
 }
 
 float MachineSound_WorkVolume(float rate) {
-    return 0.8f * (0.5f + 0.5f * std::clamp(rate, 0.0f, 1.0f)); // (#1356) the working hum's volume: 0.8 at full speed
+    return SpaceSound_Level("machine_work", 0.8f) * (0.5f + 0.5f * std::clamp(rate, 0.0f, 1.0f)); // (#1356) the working hum's volume: 0.8 at full speed
 }
 
 bool MachineSound_IdleHums(PartType t) {
@@ -120,7 +124,7 @@ MachineCue MachineSound_Cue(int was, int now) {
 
 float MachineSound_BedVolume(int count) {
     if (count <= 0) return 0.0f;
-    return std::min(1.0f, 0.18f * log2f(1.0f + (float)count)); // 1: 0.18, 7: 0.54, 31: 0.9, 63+: 1
+    return std::min(1.0f, SpaceSound_Level("machine_bed", 0.18f) * log2f(1.0f + (float)count)); // 1: 0.18, 7: 0.54, 31: 0.9, 63+: 1
 }
 
 void MachineSound_Pick(const std::vector<float>& distances, const std::vector<bool>& audible, int max, std::vector<int>& out) {
@@ -163,7 +167,7 @@ namespace {
         att.refDistance = 2.0f;
         att.maxDistance = kCueRange;
         att.lowpassDistance = 30.0f;
-        Audio_PlaySoundAt(snd, at, AudioBus::Machines, AudioPriority::Normal, volume, 1.0f, att);
+        Audio_PlaySoundAt(snd, at, AudioBus::Machines, AudioPriority::Normal, SpaceSound_Level(name, volume), 1.0f, att);
     }
 
     // (#5253) A plot's lines: one source per kind, at its nearest point to the listener.
@@ -203,8 +207,10 @@ namespace {
             auto moving = [&](int run) { const auto it = nearRuns.find(run); if (it != nearRuns.end()) offer(MachineLine::Belt, it->second); };
             if (gNetRole == NetRole::Client) { // a joined client runs no factory: its replica of the host's belts
                 const BeltReplica* rep = gNetClient ? gNetClient->belts.find({ p.netId, plot.id }) : nullptr;
-                if (rep && rep->valid())
+                if (rep && rep->valid()) {
                     for (const BeltLine& bl : rep->lines()) if (!bl.asleep && !bl.items.empty()) moving(bl.id);
+                    for (const TubeLine& tl : rep->tubes()) if (!tl.asleep && !tl.packets.empty()) moving(tl.id); // (#3814)
+                }
             } else {
                 static Factory::BeltPlotView view;
                 if (Factory::BeltItems(p.id, plot.id, view))
@@ -252,7 +258,7 @@ namespace {
             free->used = free->emitter >= 0;
             if (!free->used) continue;
             Audio_EmitterSetPosition(free->emitter, lines[i].pos);
-            Audio_EmitterSetVolume(free->emitter, 0.35f);
+            Audio_EmitterSetVolume(free->emitter, SpaceSound_Level("machine_line", 0.35f));
             Audio_EmitterSetPlaying(free->emitter, true);
         }
         for (Slot& s : lineSlots)
@@ -318,7 +324,7 @@ namespace {
                     const float rpm = fabsf(rpmOf(s.part));
                     if (MachineSound_IsTransmission(s.type)) { gearSum = Vector3Add(gearSum, at); ++gearN; gearRpm += rpm; continue; }
                     anyWorking = anyWorking || rpm > 1.0f;
-                    electricWorking = electricWorking || (rpm > 1.0f && (s.type == PartType::Motor || s.type == PartType::Dynamo)); // (#5253) they draw or feed the cables
+                    electricWorking = electricWorking || (rpm > 1.0f && (s.type == PartType::Motor || s.type == PartType::Dynamo || s.type == PartType::Alternator)); // (#5253) they draw or feed the cables
                     live.push_back({ KeyOf(p.id, plot.id, s.part), p.id, plot.id, s.part, s.type, p.toWorldD(DVec3(at)), d, rpm > 1.0f ? 1 : 0, s.hum, MachineSound_RpmPitch(rpm) });
                     continue;
                 }
@@ -354,7 +360,7 @@ void MachineSounds_Reset() {
 
 void MachineSounds_Update(Scene& world, float dt) {
     (void)world; (void)dt;
-    if (!Audio_V2()) return;
+    if (!Audio_Active() && !Audio_CaptionsWanted()) return;
     const double now = GetTime();
     if (now < nextScan) return;
     nextScan = now + 0.25;
@@ -421,7 +427,7 @@ void MachineSounds_Update(Scene& world, float dt) {
         for (const Live& l : live) if (l.key == s.key) { m = &l; break; }
         if (!m) { Audio_EmitterSetPlaying(s.emitter, false); continue; }
         Audio_EmitterSetPosition(s.emitter, m->pos);
-        Audio_EmitterSetVolume(s.emitter, m->state == 1 ? MachineSound_WorkVolume(m->rate) : 0.2f); // (#1356) a slowed machine is quieter; idle: a quiet hum
+        Audio_EmitterSetVolume(s.emitter, m->state == 1 ? MachineSound_WorkVolume(m->rate) : SpaceSound_Level("machine_idle", 0.2f)); // (#1356) a slowed machine is quieter; idle: a quiet hum
         Audio_EmitterSetPitch(s.emitter, m->state == 1 ? m->pitch : 0.97f); // (rotation: by its RPM; #1356: working pitch by its work rate)
         Audio_EmitterSetPlaying(s.emitter, true);
     }
@@ -451,7 +457,39 @@ void MachineSounds_Update(Scene& world, float dt) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1243): hums by type, cues by state change, the bed's growth, the nearest-first pick ----
 #include "unit_helpers.h"
+#include "subtitles.h"
 #include <set>
+
+TEST(MachineSounds, CueLevelsInShippedFile) {
+    std::ifstream in("resources/data/sound_levels.txt", std::ios::binary);
+    ASSERT_TRUE(in);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<std::pair<std::string, float>> parsed;
+    ASSERT_TRUE(SpaceSound_ParseLevels(text, parsed));
+    const auto find = [&](const char* n) {
+        for (const auto& p : parsed) if (p.first == n) return p.second;
+        return -1.0f;
+    };
+    EXPECT_FLOAT_EQ(find("machine_stall"), 0.6f);
+    EXPECT_FLOAT_EQ(find("machine_done"), 0.45f);
+    EXPECT_FLOAT_EQ(find("machine_click"), 0.5f);
+}
+
+TEST(MachineSounds, LoopLevelsInShippedFile) {
+    std::ifstream in("resources/data/sound_levels.txt", std::ios::binary);
+    ASSERT_TRUE(in);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<std::pair<std::string, float>> parsed;
+    ASSERT_TRUE(SpaceSound_ParseLevels(text, parsed));
+    const auto find = [&](const char* n) {
+        for (const auto& p : parsed) if (p.first == n) return p.second;
+        return -1.0f;
+    };
+    EXPECT_FLOAT_EQ(find("machine_work"), 0.8f);
+    EXPECT_FLOAT_EQ(find("machine_idle"), 0.2f);
+    EXPECT_FLOAT_EQ(find("machine_line"), 0.35f);
+    EXPECT_FLOAT_EQ(find("machine_bed"), 0.18f);
+}
 
 TEST(MachineSounds, HumsByTypeAndTier) {
     EXPECT_STREQ(MachineSound_Hum(PartType::Campfire), "hum_fire");
@@ -524,7 +562,8 @@ TEST(MachineSounds, SteamLvAndMagicMachinesHum) {
         { PartType::MvLab, "hum_mv" }, { PartType::HvLab, "hum_hv" }, { PartType::Cauldron, "hum_fire" },
         { PartType::ManaSiphon, "hum_mana" }, { PartType::ManaDynamo, "hum_mana" }, { PartType::Distillery, "hum_mana" },
         { PartType::ManaMixer, "hum_mana" }, { PartType::InfusionCoil, "hum_mana" },
-        { PartType::TransmutationChamberLv, "hum_mana" }, { PartType::TransmutationChamberMv, "hum_mana" } };
+        { PartType::TransmutationChamberLv, "hum_mana" }, { PartType::TransmutationChamberMv, "hum_mana" },
+        { PartType::SteamTurbine, "hum_steam" }, { PartType::Alternator, "hum_mv" } };
     for (const auto& [type, hum] : table) EXPECT_STREQ(MachineSound_Hum(type), hum) << (int)type;
     EXPECT_EQ(MachineSound_Hum(PartType::TransmutationCircle), nullptr) << "by hand";
     EXPECT_FALSE(MachineSound_IdleHums(PartType::Motor)) << "a still motor is silent";
@@ -567,6 +606,24 @@ TEST(MachineSounds, LinesByPartAndWhenTheySound) {
     EXPECT_TRUE(MachineSound_LineActive(MachineLine::Pipe, false, false, true, false));
     EXPECT_FALSE(MachineSound_LineActive(MachineLine::Cable, true, true, true, false));
     EXPECT_TRUE(MachineSound_LineActive(MachineLine::Cable, false, false, false, true));
+}
+
+TEST(MachineSounds, CaptionsWantedRunsWithoutDevice) {
+    SubtitleLevel lvl = Subtitles_Level();
+    Planetoid* savedNearest = player.nearest;
+    Subtitles_SetLevel(SubtitleLevel::All);
+    player.nearest = nullptr;
+    Audio_DebugFailDevice(true);
+    Audio_Init();
+    Audio_DebugFailDevice(false);
+    ASSERT_FALSE(Audio_Active());
+    ASSERT_TRUE(Audio_CaptionsWanted());
+    const int before = Audio_DebugInactiveCount();
+    MachineSounds_Update(UnitTest::FieldOnlyScene(), 0.016f);
+    EXPECT_EQ(before + 1, Audio_DebugInactiveCount()); // the gate consulted Audio_Active exactly once, then ran into the no-planet return
+    Audio_Shutdown();
+    Subtitles_SetLevel(lvl);
+    player.nearest = savedNearest;
 }
 
 TEST(MachineSounds, ManyLinesKeepToTheVoiceCap) {

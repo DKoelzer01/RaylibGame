@@ -613,6 +613,15 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         }
         break;
     }
+    case PartType::LaunchPad: { // (#4326) a hazard-striped rim and a flame plate on the half-cell slab; flat, so pads tile into a deck
+        const float slab = top * 0.5f;
+        for (float side : { -1.0f, 1.0f }) {
+            p.cube({ 0, slab + 0.005f, side * (f.d * 0.5f - 0.03f) }, { f.w - 0.02f, 0.01f, 0.04f }, kPaint);
+            p.cube({ side * (f.w * 0.5f - 0.03f), slab + 0.005f, 0 }, { 0.04f, 0.01f, f.d - 0.1f }, kPaint);
+        }
+        p.cube({ 0, slab + 0.008f, 0 }, { f.w * 0.44f, 0.016f, f.d * 0.44f }, kDarkSteel);
+        break;
+    }
     case PartType::Torch: { // (#218) the wrapped head on the thin stick (its low x/z corner: placed torches aren't turned)
         // #558: the flame is particles (ambience.cpp, from Machine_SmokePoints); only a small glowing core stays here, so
         // the head reads lit where no particles are drawn.
@@ -656,7 +665,7 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
 // Per plot, rebuilt when its version changes: each machine's floor centre (plot metres), size and facing.
 namespace {
     struct MachineSpot { int part; PartType type; Vector3 floorPlot; Frame f; float buried = 0.0f; bool artOnly = false; }; // buried: 1 - sky exposure (#284); artOnly: no machine, only its .glb (#2465)
-    struct PlotCache { uint32_t version = 0xFFFFFFFFu; std::vector<MachineSpot> spots; };
+    struct PlotCache { uint32_t version = 0xFFFFFFFFu; uint64_t serial = 0; std::vector<MachineSpot> spots; std::vector<Part> snap; std::vector<std::pair<int, FreeXform>> snapFree; };
     std::unordered_map<uint64_t, PlotCache> plotCache; // key: body id ^ plot id
 
     // A machine's frame from its footprint: the floor centre in plot metres, size and facing.
@@ -724,34 +733,91 @@ int Machine_SmokePoints(const Plot& plot, size_t part, Vector3* outBody, int max
     return k;
 }
 
-// The plot's machine spots, rebuilt when the plot changed.
+static int spotsRecomputed = 0; // BuildSpot calls since reset: the tests read how much a rebuild did
+int Machines_SpotsRecomputed() { return spotsRecomputed; }
+void Machines_ResetSpotCount() { spotsRecomputed = 0; }
+
+// Sky exposure 1 m over the floor: the terrain's rule, as plot cells (#216, #284). Terrain edits do not
+// bump plot.version, so reused spots re-run just this probe on a partial update.
+static void RefreshBuried(const Planetoid& body, const Plot& plot, MachineSpot& s) {
+    if (!body.field) return;
+    const Vector3 at = plot.toBody({ s.floorPlot.x, s.floorPlot.y + 1.0f, s.floorPlot.z });
+    const float len = Vector3Length(at);
+    if (len <= 1.0f) return; // inside the body: no sky probe, leave buried unchanged
+    float sky = 1.0f;
+    body.field->materialSky(at, 1.0f, 1.0f, Vector3Scale(at, 1.0f / len), sky);
+    s.buried = 1.0f - sky;
+}
+
+static bool BuildSpot(const Planetoid& body, const Plot& plot, size_t i, MachineSpot& out) {
+    ++spotsRecomputed;
+    const Part& part = plot.parts[i];
+    // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
+    const bool detailed = IsMachine(part.type) || part.type == PartType::HandPump || part.type == PartType::Torch || part.type == PartType::Snare || part.type == PartType::LaunchPad;
+    const bool artOnly = !detailed && (gPartArtModelOf ? gPartArtModelOf(part) : gPartArtModel && gPartArtModel(part.type));
+    if (part.type == PartType::Count || (!detailed && !artOnly)) return false;
+    if (!SpotOf(plot, i, out)) return false;
+    out.artOnly = artOnly;
+    RefreshBuried(body, plot, out);
+    return true;
+}
+
+// The plot's machine spots, rebuilt when the plot changed: only the spots a version change can affect.
 static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
     PlotCache& pc = plotCache[(body.id * 1315423911ull) ^ plot.id];
-    if (pc.version != plot.version) {
-        pc.version = plot.version;
-        pc.spots.clear();
-        const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
-        const double probeSpots0 = probeOn ? GetTime() : 0.0; // (#3564)
-        for (size_t i = 0; i < plot.parts.size(); ++i) {
-            const Part& part = plot.parts[i];
-            // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
-            const bool detailed = IsMachine(part.type) || part.type == PartType::HandPump || part.type == PartType::Torch || part.type == PartType::Snare;
-            const bool artOnly = !detailed && (gPartArtModelOf ? gPartArtModelOf(part) : gPartArtModel && gPartArtModel(part.type));
-            if (part.type == PartType::Count || (!detailed && !artOnly)) continue;
-            MachineSpot s;
-            if (!SpotOf(plot, i, s)) continue;
-            s.artOnly = artOnly;
-            if (body.field) { // sky exposure 1 m over the floor: the terrain's rule, as plot cells (#216, #284)
-                const Vector3 at = plot.toBody({ s.floorPlot.x, s.floorPlot.y + 1.0f, s.floorPlot.z });
-                const float len = Vector3Length(at);
-                float sky = 1.0f;
-                if (len > 1.0f) body.field->materialSky(at, 1.0f, 1.0f, Vector3Scale(at, 1.0f / len), sky);
-                s.buried = 1.0f - sky;
-            }
-            pc.spots.push_back(s);
+    if (pc.version == plot.version && pc.serial == plot.serial.v) return pc;
+    if (pc.serial != plot.serial.v) { pc.snap.clear(); pc.snapFree.clear(); pc.spots.clear(); } // a new Plot instance under the same key: no snapshot to diff against
+    const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+    const double probeSpots0 = probeOn ? GetTime() : 0.0; // (#3564)
+    std::vector<MachineSpot> spots;
+    if (pc.snap.empty()) { // first build / after Machines_ArtChanged: nothing cached to diff against
+        for (size_t i = 0; i < plot.parts.size(); ++i) { MachineSpot s; if (BuildSpot(body, plot, i, s)) spots.push_back(s); }
+    } else {
+        // Part indices never move (remove tombstones, place appends), so a snapshot diff names exactly what changed.
+        std::vector<char> changed(std::max(pc.snap.size(), plot.parts.size()), 0);
+        auto snapFreeAt = [&](size_t i, FreeXform& x) { // snapFree is sorted by index
+            auto it = std::lower_bound(pc.snapFree.begin(), pc.snapFree.end(), (int)i, [](const std::pair<int, FreeXform>& p, int v) { return p.first < v; });
+            if (it != pc.snapFree.end() && it->first == (int)i) { x = it->second; return true; }
+            return false;
+        };
+        for (size_t i = 0; i < changed.size(); ++i) {
+            if (i >= plot.parts.size() || i >= pc.snap.size()) { changed[i] = 1; continue; } // a removed or new index
+            const Part& a = pc.snap[i]; const Part& b = plot.parts[i];
+            if (a.type != b.type || a.origin.x != b.origin.x || a.origin.y != b.origin.y || a.origin.z != b.origin.z || a.orient != b.orient || a.material != b.material || a.tint != b.tint) { changed[i] = 1; continue; }
+            FreeXform xa{}, xb{}; const bool ha = snapFreeAt(i, xa), hb = plot.freeXform((int)i, xb);
+            if (ha != hb || (ha && (xa.ox != xb.ox || xa.oz != xb.oz || xa.yaw10 != xb.yaw10))) changed[i] = 1;
         }
-        if (probeOn) Profiler_Sample("probe:machinemodels spots", (GetTime() - probeSpots0) * 1000.0); // (#3564)
+        std::unordered_set<Int3> dirtyCells; // cells a changed part used to cover or covers now: only probes reaching them can move
+        std::vector<std::pair<Int3, CellShape>> fp;
+        auto addFootprint = [&](const Part& p) { Plot::Footprint(p, fp); for (auto& c : fp) dirtyCells.insert(c.first); };
+        for (size_t i = 0; i < changed.size() && !changed.empty(); ++i) if (changed[i]) {
+            if (i < pc.snap.size() && pc.snap[i].type != PartType::Count) addFootprint(pc.snap[i]);
+            if (i < plot.parts.size() && plot.parts[i].type != PartType::Count) addFootprint(plot.parts[i]);
+        }
+        std::unordered_map<int, const MachineSpot*> byPart; // the cached spot for a part index, by part
+        for (const MachineSpot& s : pc.spots) byPart[s.part] = &s;
+        auto probeHitsDirty = [&](const MachineSpot& s) { // the cells SpotOf's roomAbove/roomBelow probes (kCellSize cells, whole layers)
+            Plot::Footprint(plot.parts[s.part], fp); if (fp.empty()) return false;
+            Int3 lo = fp[0].first, hi = fp[0].first;
+            for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; }
+            for (int k = 1; k <= 4; ++k) for (int x = lo.x; x <= hi.x; ++x) for (int z = lo.z; z <= hi.z; ++z) if (dirtyCells.count({ x, hi.y + k, z })) return true;
+            for (int k = 1; k <= 2; ++k) if (dirtyCells.count({ lo.x, lo.y - k, lo.z })) return true;
+            return false;
+        };
+        for (size_t i = 0; i < changed.size(); ++i) {
+            if (i >= plot.parts.size()) continue; // removed index: no part to build
+            auto it = byPart.find((int)i);
+            if (!changed[i] && it != byPart.end() && !probeHitsDirty(*it->second)) { MachineSpot copy = *it->second; RefreshBuried(body, plot, copy); spots.push_back(copy); continue; }
+            MachineSpot s; if (BuildSpot(body, plot, i, s)) spots.push_back(s);
+        }
     }
+    pc.spots = std::move(spots);
+    pc.snap = plot.parts; // snapshot for the next diff, sorted free transforms included
+    pc.snapFree.clear();
+    for (const auto& kv : plot.freeX) pc.snapFree.emplace_back(kv.first, kv.second);
+    std::sort(pc.snapFree.begin(), pc.snapFree.end(), [](const std::pair<int, FreeXform>& a, const std::pair<int, FreeXform>& b) { return a.first < b.first; });
+    pc.version = plot.version; pc.serial = plot.serial.v;
+    if (probeOn) Profiler_Sample("probe:machinemodels spots", (GetTime() - probeSpots0) * 1000.0); // (#3564)
     return pc;
 }
 
@@ -766,7 +832,7 @@ static Matrix SpotModel(const Planetoid& body, const Plot& pl, const MachineSpot
 }
 
 void Machines_ArtChanged() { // (#2465) the spot lists depend on which parts a model draws
-    for (auto& kv : plotCache) kv.second.version = 0xFFFFFFFFu;
+    for (auto& kv : plotCache) { kv.second.version = 0xFFFFFFFFu; kv.second.snap.clear(); kv.second.snapFree.clear(); }
 }
 
 std::string Machines_PartArtId(PartType t) {
@@ -793,6 +859,7 @@ static std::shared_ptr<const art::ArtModel> SpotArt(PartType t, const art::Model
 // is its own look (user, 2026-11-29: colours = casing material). A tiered variant falls back to its family's base model.
 static std::shared_ptr<const art::ArtModel> PartArt(const Part& p, const art::ModelEntry** entry) {
     if (IsShape(p.type)) return nullptr;
+    if (IsMetalPart(p)) return art::ArtModelFor(std::string("part:") + PartItem(p), entry); // (#5636) its own model or the tinted mesh, never the wooden one
     const bool multiblock = IsMultiblockPart(p.type);
     if (multiblock || (p.material > 0 && IsMachine(p.type))) {
         const char* item = PartItem(p);
@@ -1008,6 +1075,10 @@ int Machines_PortsDrawn() { return portsLastFrame; }
 // (#2559) Conduit mini-ports (models.txt "port:belt"): where a belt run ends at a machine's side port (the sim's rule,
 // Conduit_BeltEndAtPort), a chute on the machine face, centred on the belt's centreline and sitting on the cell floor,
 // its +z out of the face. Drawn on code-model machines too: it marks the join either way.
+bool RunEndGetsChute(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port) {
+    return port.face >= 0 && port.face <= 3 && Conduit_BeltEndAtPort(end, next, port, run.kind);
+}
+
 static void SubmitBeltPorts(const Planetoid& body, const Plot& plot, const DVec3& renderOrigin) {
     if (plot.belts.empty()) return;
     const art::ModelEntry* entry = nullptr;
@@ -1021,7 +1092,7 @@ static void SubmitBeltPorts(const Planetoid& body, const Plot& plot, const DVec3
         const std::pair<CInt3, CInt3> ends[2] = { { r.points.front(), r.points[1] }, { r.points.back(), r.points[r.points.size() - 2] } };
         for (const auto& [end, next] : ends)
             for (const ConduitPortAt& p : ports) {
-                if (p.face < 0 || p.face > 3 || !Conduit_BeltEndAtPort(end, next, p)) continue;
+                if (!RunEndGetsChute(r, end, next, p)) continue;
                 const CInt3 cell = Conduit_CellOf(p.slot);
                 const Int3 n = out[p.face];
                 MachineSpot at{};
@@ -1542,6 +1613,15 @@ TEST(MachineLook, FromTheFactoryStatusAndItsGlow) { // (#2773)
     EXPECT_NEAR(lo, 0.3f, 0.01f) << "a blocked machine's glow pulses down to idle's";
     EXPECT_NEAR(hi, 1.0f, 0.01f) << "and up to working's";
 }
+TEST(Machines, ALaunchPadIsGivenDrawnDetails) { // (#4326)
+    Planetoid body("padmodel", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 };
+    ASSERT_GE(plot.place({ PartType::LaunchPad, { 0, 0, 0 }, 0 }), 0);
+    const PlotCache& pc = SpotsOf(body, plot);
+    ASSERT_EQ(pc.spots.size(), 1u);
+    EXPECT_FALSE(pc.spots[0].artOnly) << "drawn by DrawMachine, not only by a .glb";
+}
 // (#4863) The cached chimney boxes give the same hit as boxes rebuilt for every ray, across an edit, and rebuild only on a change.
 TEST(Machines, RaycastDetailsCacheMatchesFreshBoxesAcrossAnEdit) {
     Plot plot;
@@ -1624,5 +1704,126 @@ TEST(Machines, RaycastDetailsCacheIgnoresAReplacedPlotAtTheSameAddress) {
     EXPECT_EQ(ChimneyBoxesOf(*q).size(), fresh.size()) << "the new plot's boxes, not the old plot's";
     EXPECT_NE(fresh.size(), first.size());
     q->~Plot();
+}
+TEST(Machines, PartialSpotsMatchFreshAfterRandomEdits) {
+    Planetoid body("partialspots", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 };
+    const PartType types[5] = { PartType::Furnace, PartType::Kiln, PartType::HandPump, PartType::Torch, PartType::Block };
+    // A grid with varied y, some stacked, so roomAbove/roomBelow matter.
+    plot.place({ PartType::Furnace, { 0, 0, 0 }, 0 });
+    plot.place({ PartType::Kiln, { 2, 0, 0 }, 0 });
+    plot.place({ PartType::HandPump, { 4, 0, 0 }, 0 });
+    plot.place({ PartType::Torch, { 6, 0, 0 }, 0 });
+    plot.place({ PartType::Block, { 0, 1, 0 }, 0 });
+    plot.place({ PartType::Block, { 2, 1, 0 }, 0 });
+    plot.place({ PartType::Block, { 4, 2, 0 }, 0 });
+    auto fresh = [&]() { // the same detailed filter as BuildSpot; body.field is null, so buried stays 0
+        std::vector<MachineSpot> out;
+        for (size_t i = 0; i < plot.parts.size(); ++i) {
+            const Part& part = plot.parts[i];
+            const bool detailed = IsMachine(part.type) || part.type == PartType::HandPump || part.type == PartType::Torch || part.type == PartType::Snare || part.type == PartType::LaunchPad;
+            if (part.type == PartType::Count || !detailed) continue;
+            MachineSpot s; if (SpotOf(plot, i, s)) { s.artOnly = false; out.push_back(s); }
+        }
+        return out;
+    };
+    auto same = [&](int step) {
+        const PlotCache& pc = SpotsOf(body, plot);
+        const std::vector<MachineSpot> want = fresh();
+        ASSERT_EQ(pc.spots.size(), want.size()) << "step " << step;
+        for (size_t j = 0; j < want.size(); ++j) {
+            const MachineSpot& a = pc.spots[j]; const MachineSpot& b = want[j];
+            ASSERT_EQ(a.part, b.part) << "step " << step;
+            EXPECT_EQ(a.type, b.type); EXPECT_FLOAT_EQ(a.floorPlot.x, b.floorPlot.x); EXPECT_FLOAT_EQ(a.floorPlot.y, b.floorPlot.y); EXPECT_FLOAT_EQ(a.floorPlot.z, b.floorPlot.z);
+            EXPECT_FLOAT_EQ(a.f.w, b.f.w); EXPECT_FLOAT_EQ(a.f.h, b.f.h); EXPECT_FLOAT_EQ(a.f.d, b.f.d);
+            EXPECT_FLOAT_EQ(a.f.front.x, b.f.front.x); EXPECT_FLOAT_EQ(a.f.front.y, b.f.front.y); EXPECT_FLOAT_EQ(a.f.front.z, b.f.front.z);
+            EXPECT_FLOAT_EQ(a.f.yawDeg, b.f.yawDeg); EXPECT_FLOAT_EQ(a.f.roomAbove, b.f.roomAbove); EXPECT_FLOAT_EQ(a.f.roomBelow, b.f.roomBelow);
+            EXPECT_FLOAT_EQ(a.buried, b.buried); EXPECT_EQ(a.artOnly, b.artOnly);
+        }
+    };
+    same(-1);
+    uint32_t lcg = 12345u; // deterministic LCG
+    auto next = [&]() { lcg = lcg * 1664525u + 1013904223u; return lcg >> 16; };
+    for (int step = 0; step < 200; ++step) {
+        if (next() % 2) { // place a random type at a random free cell
+            const Part p{ types[next() % 5], { (int)(next() % 10), (int)(next() % 4), (int)(next() % 4) }, (uint8_t)(next() % 24) };
+            plot.place(p); // skip failures: place returns -1
+        } else { // remove a random live part
+            std::vector<int> live;
+            for (size_t i = 0; i < plot.parts.size(); ++i) if (plot.parts[i].type != PartType::Count) live.push_back((int)i);
+            if (!live.empty()) plot.remove(live[next() % live.size()]); // skip failures: remove returns false
+        }
+        same(step);
+    }
+}
+TEST(Machines, OnePlacementRecomputesOnlyAffectedSpots) {
+    Planetoid body("onespot", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 };
+    for (int i = 0; i < 40; ++i) ASSERT_GE(plot.place({ PartType::Furnace, { i * 4, 0, 0 }, 0 }), 0);
+    Machines_ResetSpotCount();
+    SpotsOf(body, plot);
+    Machines_ResetSpotCount();
+    ASSERT_GE(plot.place({ PartType::Block, { 0, 2, 0 }, 0 }), 0); // directly above furnace 0 (a 2-high part)
+    SpotsOf(body, plot);
+    EXPECT_LE(Machines_SpotsRecomputed(), 3) << "one placement above furnace 0 rebuilds only the affected spots (a base rebuild does all 40)";
+}
+TEST(Machines, ReplacedPlotWithSameIdsGetsFreshSpots) {
+    Planetoid body("onespot", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    Plot plot1;
+    plot1.east = { 1, 0, 0 }; plot1.up = { 0, 1, 0 }; plot1.north = { 0, 0, 1 };
+    ASSERT_GE(plot1.place({ PartType::Furnace, { 0, 0, 0 }, 0 }), 0);
+    ASSERT_GE(plot1.place({ PartType::Block, { 0, 2, 0 }, 0 }), 0); // directly above the 2-high furnace
+    const PlotCache& first = SpotsOf(body, plot1);
+    ASSERT_EQ(first.spots.size(), 1u);
+    EXPECT_FLOAT_EQ(first.spots[0].f.roomAbove, 0.0f);
+    Plot plot2;
+    plot2.east = { 1, 0, 0 }; plot2.up = { 0, 1, 0 }; plot2.north = { 0, 0, 1 };
+    plot2.id = plot1.id; // same cache key, a new instance (different serial)
+    ASSERT_GE(plot2.place({ PartType::Furnace, { 0, 0, 0 }, 0 }), 0);
+    const PlotCache& second = SpotsOf(body, plot2);
+    ASSERT_EQ(second.spots.size(), 1u);
+    EXPECT_EQ(second.spots[0].part, 0);
+    EXPECT_FLOAT_EQ(second.spots[0].f.roomAbove, 1e9f);
+}
+TEST(Machines, BuriedRefreshesAfterTerrainRoofRemoved) {
+    struct Stub : DensityField {
+        mutable bool roofed = true;
+        float baseDensity(Vector3) const override { return 0.0f; }
+        VoxelMaterial material(Vector3, float) const override { return VoxelMaterial{}; }
+        Vector3 fallbackUp(Vector3) const override { return { 0, 1, 0 }; }
+        float maxRadius() const override { return 1000.0f; }
+        VoxelMaterial materialSky(Vector3, float, float, Vector3, float& sky) const override { sky = roofed ? 0.0f : 1.0f; return VoxelMaterial{}; }
+    };
+    Planetoid body("buriedroof", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    auto stub = std::make_shared<Stub>();
+    body.field = stub;
+    Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 };
+    ASSERT_GE(plot.place({ PartType::Furnace, { 0, 0, 0 }, 0 }), 0);
+    const PlotCache& first = SpotsOf(body, plot);
+    ASSERT_EQ(first.spots.size(), 1u);
+    EXPECT_FLOAT_EQ(first.spots[0].buried, 1.0f);
+    stub->roofed = false; // terrain roof dug away, no plot change
+    ASSERT_GE(plot.place({ PartType::Block, { 20, 0, 0 }, 0 }), 0); // unrelated placement bumps plot.version
+    const PlotCache& second = SpotsOf(body, plot);
+    ASSERT_EQ(second.spots.size(), 1u);
+    EXPECT_EQ(second.spots[0].part, 0);
+    EXPECT_FLOAT_EQ(second.spots[0].buried, 0.0f);
+}
+TEST(BeltPorts, ChuteFollowsRunKind) { // (#5387) E face (1) of cell (1,0,0); port slot (8,0,4)
+    ConduitPortAt port;
+    port.slot = { 8, 0, 4 };
+    port.face = 1;
+    ConduitRun tube;
+    tube.kind = ConduitKind::Tube;
+    EXPECT_TRUE(RunEndGetsChute(tube, { 8, 1, 4 }, { 0, 1, 4 }, port)) << "tube at floor+1";
+    ConduitRun belt;
+    belt.kind = ConduitKind::Belt;
+    EXPECT_TRUE(RunEndGetsChute(belt, { 8, 0, 4 }, { 0, 0, 4 }, port)) << "belt at floor";
+    EXPECT_FALSE(RunEndGetsChute(belt, { 8, 1, 4 }, { 0, 1, 4 }, port)) << "belt at floor+1";
+    port.face = 4;
+    EXPECT_FALSE(RunEndGetsChute(tube, { 8, 1, 4 }, { 0, 1, 4 }, port)) << "face out of range";
 }
 #endif

@@ -109,6 +109,14 @@ std::string AudioFindAsset(const std::string& dir, const char* name) {
     return "";
 }
 
+void AudioFindVariants(const std::string& dir, const char* name, std::vector<std::string>& out) {
+    for (int i = 1;; ++i) {
+        const std::string p = AudioFindAsset(dir, (std::string(name) + "_" + std::to_string(i)).c_str());
+        if (p.empty()) break;
+        out.push_back(p);
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1238): the voice pool, priorities, bus gains, ducking, the asset slot ----
 #include "unit_helpers.h"
@@ -212,6 +220,29 @@ TEST(AudioMixer, AssetSlotFindsFilesInOrder) {
     touch("dig.wav");
     EXPECT_NE(AudioFindAsset(dir, "dig").find("dig.wav"), std::string::npos); // .wav first
     EXPECT_EQ(AudioFindAsset(dir, "build"), "");
+}
+
+TEST(AudioMixer, VariantDiscoveryFindsNumberedInOrder) {
+    const std::string dir = UnitTest::ScratchDir();
+    auto touch = [&](const char* f) { FILE* fp = fopen((dir + "/" + f).c_str(), "wb"); ASSERT_NE(fp, nullptr); fputs("x", fp); fclose(fp); };
+    std::vector<std::string> found;
+    AudioFindVariants(dir, "dig", found);
+    EXPECT_TRUE(found.empty());
+    touch("dig_2.ogg");
+    found.clear();
+    AudioFindVariants(dir, "dig", found);
+    EXPECT_TRUE(found.empty()); // gap at _1 ends the list
+    touch("dig_1.ogg");
+    touch("dig_1.wav");
+    AudioFindVariants(dir, "dig", found);
+    ASSERT_EQ(found.size(), 2u);
+    EXPECT_NE(found[0].find("dig_1.wav"), std::string::npos); // .wav first
+    EXPECT_NE(found[1].find("dig_2.ogg"), std::string::npos);
+    touch("dig_3.mp3");
+    found.clear();
+    AudioFindVariants(dir, "dig", found);
+    ASSERT_EQ(found.size(), 3u);
+    EXPECT_NE(found[2].find("dig_3.mp3"), std::string::npos);
 }
 
 TEST(AudioMixer, VoiceBus) {
