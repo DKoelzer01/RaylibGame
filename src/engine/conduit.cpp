@@ -311,6 +311,13 @@ bool Conduit_EndAtPortRole(const ConduitRun& run, CInt3 end, CInt3 next, const C
     return true;
 }
 
+bool Conduit_EndWrongSide(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port, bool sink) {
+    if (!port.directed || !Conduit_EndAtPort(run, end, next, port)) return false;
+    if (port.kind == ConduitPortKind::ItemIn) return !sink;
+    if (port.kind == ConduitPortKind::ItemOut) return sink;
+    return false;
+}
+
 std::vector<ConduitJoint> Conduit_Joints(const std::vector<ConduitRun>& runs, const std::vector<ConduitPortAt>& ports) {
     std::vector<ConduitJoint> out;
     for (const ConduitRun& r : runs) {
@@ -1350,6 +1357,32 @@ TEST(Conduit, ItemPortDirectionGated) {
     EXPECT_EQ(Conduit_Joints({ Belt(1, { {0, 0, 4}, {8, 0, 4} }) }, ungated).size(), 1u);
     EXPECT_EQ(Conduit_Joints({ Belt(1, { {6, 0, 4}, {16, 0, 4} }) }, ungated).size(), 1u);
     EXPECT_EQ(Conduit_Joints({ Belt(1, { {-8, 0, 4}, {6, 0, 4} }) }, ungated).size(), 1u);
+}
+
+// (#3064) Conduit_EndWrongSide: docks but on the wrong side of a directed port; ungated ports never wrong.
+TEST(Conduit, WrongSideEnd) {
+    std::vector<ConduitPortDef> decl;
+    std::string why;
+    ASSERT_TRUE(Conduit_ParsePorts("W:item_in E:item_out", decl, &why)) << why;
+    const std::vector<ConduitPortAt> gated = Conduit_CellPorts({{0, 0, 0}}, decl, 0, true);
+    const std::vector<ConduitPortAt> ungated = Conduit_CellPorts({{0, 0, 0}}, decl, 0, false);
+    auto byFace = [](const std::vector<ConduitPortAt>& ps, int face) {
+        for (const ConduitPortAt& p : ps) if (p.face == face) return p;
+        return ConduitPortAt{};
+    };
+    const ConduitRun firstW = Belt(1, { {0, 0, 4}, {8, 0, 4} });
+    const ConduitRun lastW = Belt(1, { {-8, 0, 4}, {0, 0, 4} });
+    const ConduitRun firstE = Belt(1, { {6, 0, 4}, {16, 0, 4} });
+    const ConduitRun lastE = Belt(1, { {-8, 0, 4}, {6, 0, 4} });
+    EXPECT_TRUE(Conduit_EndWrongSide(firstW, {0, 0, 4}, {8, 0, 4}, byFace(gated, 3), false)); // load end on W item_in
+    EXPECT_FALSE(Conduit_EndWrongSide(lastW, {0, 0, 4}, {-8, 0, 4}, byFace(gated, 3), true)); // sink end on W item_in
+    EXPECT_FALSE(Conduit_EndWrongSide(firstE, {6, 0, 4}, {16, 0, 4}, byFace(gated, 1), false)); // load end on E item_out
+    EXPECT_TRUE(Conduit_EndWrongSide(lastE, {6, 0, 4}, {-8, 0, 4}, byFace(gated, 1), true)); // sink end on E item_out
+    for (const ConduitRun& r : { firstW, lastW, firstE, lastE }) {
+        EXPECT_FALSE(Conduit_EndWrongSide(r, r.points[0], r.points[1], byFace(ungated, 3), false));
+        EXPECT_FALSE(Conduit_EndWrongSide(r, r.points.back(), r.points[r.points.size() - 2], byFace(ungated, 1), true));
+    }
+    EXPECT_FALSE(Conduit_EndWrongSide(firstW, {0, 0, 4}, {8, 0, 4}, byFace(gated, 1), false)); // no dock at all
 }
 
 // (#3064) Conduit_CellPorts with a facing: a port declared N sits on the E face at facing 1, its slot turned with it;

@@ -141,6 +141,10 @@ bool Conduit_EndAtPort(const ConduitRun& run, CInt3 end, CInt3 next, const Condu
 // As Conduit_EndAtPort, plus direction for directed ports: an ItemIn port takes only a sinking end (`sink`),
 // an ItemOut port only a loading end.
 bool Conduit_EndAtPortRole(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port, bool sink);
+// True iff the end docks (`Conduit_EndAtPort`) at a directed port but on the wrong side for its role:
+// ItemIn met by a loading end (`sink == false`), or ItemOut met by a sinking end (`sink == true`).
+// Ungated ports and non-item kinds: false.
+bool Conduit_EndWrongSide(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port, bool sink);
 // Where the runs' ends meet ports: for the renderer's mini-port models (belt chute, pipe flange, cable socket).
 struct ConduitJoint {
     int runId = 0;
