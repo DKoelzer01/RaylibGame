@@ -285,7 +285,7 @@ bool LibraryEdit(int scope, int op, const std::string& name, const std::string& 
     if (!Library(scope)) return false;
     SpellLibrary& lib = scope ? SpellLibrary_Team(ResearchTab_Team()) : SpellLibrary_Personal(PlayerId_Local());
     const std::string error = op ? SpellLibrary_Remove(lib, name)
-        : SpellLibrary_Put(lib, scope ? kSpellbookTeamMax : kSpellLibraryMax, name, program, settings.mpName[0] ? settings.mpName : "player");
+        : SpellLibrary_Put(lib, scope ? kSpellbookTeamMax : kSpellLibraryMax, name, program, SpellLibrary_AuthorName(settings.mpName));
     if (!error.empty()) GameUI_Toast(TextFormat("Spell library: %s", error.c_str()));
     return error.empty();
 }
