@@ -1,4 +1,5 @@
 #include "gameui.h"
+#include "playertext.h" // (#6706) chat toasts draw and measure through PlayerText
 #include "pickupui.h" // (#5637)
 #include "barterui.h"
 #include "lightlevel.h"
@@ -223,6 +224,7 @@ void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests a
     else if (t == "Creative" || t == "Catalog") GameUI_ShowScreen(terrainTool.creative ? GameScreen::Catalog : GameScreen::Inventory);
     else GameUI_ShowScreen(GameScreen::Inventory); // "Suit": beside the inventory
 }
+static const Font& PlayerTextPrimary() { static const Font font = GetFontDefault(); return font; } // GetFontDefault returns by value; cache it
 void GameUI_Toast(const char* text) {
     if (!settings.showToasts) return; // (#575) the Interface tab's toggle hides toasts; a suppressed toast does not count
     toast = text; toastUntil = GetTime() + 2.5; ++toastCount;
@@ -234,7 +236,7 @@ Rectangle ToastReserveRectFor(float W, float H, float ax, float ay, int fs, floa
 Rectangle GameUI_ToastReserveRect() { // (#6513) one line high at the toast's anchor, centred, half the screen wide; the real text, when up and wider
     if (!settings.showToasts) return {};
     const int fs = (int)(20 * GameUI_HudScale());
-    const float textW = (!toast.empty() && GetTime() < toastUntil) ? (float)MeasureText(toast.c_str(), fs) : 0.0f;
+    const float textW = (!toast.empty() && GetTime() < toastUntil) ? (float)PlayerText::Measure(toast.c_str(), fs, &PlayerTextPrimary(), PlayerText::Fallback()) : 0.0f;
     return ToastReserveRectFor((float)GetScreenWidth(), (float)GetScreenHeight(), settings.hudPos[kHudToasts][0], settings.hudPos[kHudToasts][1], fs, textW);
 }
 bool GameUI_ToastReady() { return settings.showToasts && GetTime() >= toastUntil; }
@@ -2930,7 +2932,7 @@ static void DrawTierBanner() {
 static void DrawHudToast() {
     if (GetTime() >= toastUntil) return;
     const int fs = (int)(20 * GameUI_HudScale()); // (#891: at the scale, above the hotbar)
-    DrawText(toast.c_str(), (int)(settings.hudPos[kHudToasts][0] * GetScreenWidth()) - MeasureText(toast.c_str(), fs) / 2, (int)(settings.hudPos[kHudToasts][1] * GetScreenHeight()), fs, YELLOW);
+    PlayerText::Draw(toast.c_str(), (int)(settings.hudPos[kHudToasts][0] * GetScreenWidth()) - PlayerText::Measure(toast.c_str(), fs, &PlayerTextPrimary(), PlayerText::Fallback()) / 2, (int)(settings.hudPos[kHudToasts][1] * GetScreenHeight()), fs, YELLOW, &PlayerTextPrimary(), PlayerText::Fallback());
 }
 
 // (#575) Arrange HUD: the box of each shown widget at the current positions and HUD scale (the minimap's own when it is up).
