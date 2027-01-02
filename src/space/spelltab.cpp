@@ -296,33 +296,6 @@ bool KeepDraft(const SpellDraft& d, int scope, const std::string& name) {
     return !program.empty() && !clean.empty() && LibraryEdit(scope, 0, clean, program);
 }
 
-// (#3698) Appends a kept spell's non-root nodes (and their wires) onto the draft, a copy: the source root's wires
-// re-root onto the draft's root. Snapshot first so undo brings the draft back; on failure nothing changes.
-bool SpellEditor_Insert(SpellDraft& d, const std::string& program, std::string* why) {
-    const SpellGraph src = SpellEditor_FromProgram(program);
-    if (src.nodes.size() <= 1) { if (why) *why = "This spell can't be read."; return false; }
-    if ((int)d.graph.nodes.size() + (int)src.nodes.size() - 1 > kGraphMaxNodes) { if (why) *why = "Too many parts."; return false; }
-    if ((int)d.graph.wires.size() + (int)src.wires.size() > kGraphMaxWires) { if (why) *why = "Too many wires."; return false; }
-    SpellEditor_Snapshot(d);
-    int dy = 0;
-    for (const GraphNode& n : d.graph.nodes) if (n.y >= 0) dy = std::max(dy, n.y + 4);
-    const int off = (int)d.graph.nodes.size();
-    for (size_t i = 1; i < src.nodes.size(); ++i) {
-        GraphNode n = src.nodes[i];
-        if (n.y >= 0) n.y = std::min(kGraphMaxCell, n.y + dy);
-        d.graph.nodes.push_back(n);
-    }
-    for (const GraphWire& w : src.wires) {
-        if (w.to <= 0 || w.to >= (int)src.nodes.size()) continue;
-        GraphWire nw; nw.pin = w.pin; nw.to = off + w.to; nw.from = w.from == 0 ? 0 : off + w.from;
-        if (nw.from < 0 || nw.from >= (int)d.graph.nodes.size()) continue;
-        bool dup = false;
-        for (const GraphWire& e : d.graph.wires) if (e.from == nw.from && e.pin == nw.pin && e.to == nw.to) dup = true;
-        if (!dup) d.graph.wires.push_back(nw);
-    }
-    return true;
-}
-
 // A kept spell replaces the draft (undo brings it back); what is inscribed changes only on Inscribe.
 bool LoadKept(SpellDraft& d, int scope, const std::string& name) {
     const SpellEntry* e = FindKept(scope, name);
