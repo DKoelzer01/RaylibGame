@@ -10913,7 +10913,9 @@ TEST(Factory, TheMotorBlueprintVariantDoesNotCutTheDisassemblyYield) {
 }
 
 TEST(Factory, ADisassemblerTakesEveryAssembledToolAndWeapon) { // (#5530) no recipe line puts most of them out
+    UnitTest::EnsureItemDB(); // (BuildDisassemblyIndex takes the composed classes from itemDB: without it, run alone, the index misses them)
     LoadRecipes();
+    BuildDisassemblyIndex(); // (an earlier test may have loaded the recipes before the item DB was loaded)
     for (const char* cls : { "tool_pickaxe", "tool_shovel", "tool_axe", "tool_hoe", "tool_hammer",
                              "weapon_knife", "weapon_sword", "weapon_greatsword", "weapon_spear", "weapon_mace" })
         EXPECT_TRUE(Disassembles(tables.item(cls))) << cls;
