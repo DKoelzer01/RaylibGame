@@ -27,3 +27,14 @@ user has seen 20 raw replies side by side (10 chat, 10 question, drawn with seed
 
 ## Expectation (recorded, not a line)
 About 25 of 60 fit and 16 of 59 bad: a miss is likely.
+
+## Result (2027-01-02)
+- GPU job 3090 trained 255/255 steps; val loss by pass 1.858, 1.679, after 1.677. Eval job 3104 (60 cases), built from
+  staging f8afe2ae; llmrun sources are the same as in 2602's eval job 3063 (aff23333).
+- MISSED: both lines, both readers. New run: reader A fits 6/60, bad 33/60 own (55 %); reader B fits 10/60, bad 27/60
+  (45 %); canned 0/60.
+- Job 2602 beside it (information): reader A fits 10/60, bad 27/59 (46 %); reader B fits 14/60, bad 20/59 (34 %);
+  canned 1/60. The new run reads worse than 2602 for both readers. Cause not looked for.
+- Sheet of 119 items mixed and unmarked, two Sonnet readers, neither knowing of the other. The reply path used the
+  existing game_tests build (staging 9d34abfe); written lines were not applied.
+- Per the note, this stops and goes back to the user; nothing goes into the game.
