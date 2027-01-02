@@ -15,7 +15,6 @@ struct State {
     Vector3 up{}, side{}, ground{};
     std::unordered_set<NodeKey> before;
     std::unordered_set<NodeKey> everReady; // ready at any poll: evicted nodes stay counted, they completed
-    std::unordered_set<NodeKey> seen;       // ordinary keys already in `ordinary`
     std::vector<NodeKey> ordinary;
     int digs = 0, duringReady = 0;
     Clock::time_point start{}, lastFrame{}, lastDig{};
@@ -50,7 +49,7 @@ SCENARIO("terrain/dig-series") {
             S.side = Vector3Normalize(Vector3CrossProduct(S.up, { 0, 1, 0 }));
             S.ground = Vector3Scale(S.up, c.field->radius + c.field->elevation(S.up));
             for (const auto& n : c.body->nodes) S.before.insert(n.first);
-            S.start = S.lastFrame = S.lastDig = Clock::now(); S.started = true; return false;
+            S.start = S.lastFrame = S.lastDig = Clock::now(); S.started = true; return false; // wall-clock: digs are paced in real time
         }
         const auto now = Clock::now(); // wall-clock: pacing and frame-time metrics
         S.frameMs.push_back(std::chrono::duration<double, std::milli>(now - S.lastFrame).count());
@@ -80,14 +79,14 @@ SCENARIO("terrain/dig-series") {
         if (S.skipped) return true;
         c.waitingForWall("ordinary blocks finishing after the series"); // wall-clock: the 30 s give-up is real time
         if (!AllReady(c, S.ordinary)) {
-            if (c.wall < 30.0) return false;
+            if (c.wall < 30.0) return false; // wall-clock: 30 s give-up, real time
             int presentUnready = 0; for (const NodeKey& k : S.ordinary) { auto it = c.body->nodes.find(k); if (it != c.body->nodes.end() && !it->second->ready) ++presentUnready; }
-            c.check("all ordinary blocks ready within 30 s", false, std::to_string(S.everReady.size()) + "/" + std::to_string(S.ordinary.size()) + " present-unready=" + std::to_string(presentUnready)); // unreachable: AllReady only fails on present-unready now
+            c.check("all ordinary blocks ready within 30 s", false, std::to_string(S.everReady.size()) + "/" + std::to_string(S.ordinary.size()) + " present-unready=" + std::to_string(presentUnready)); // reached when a present block is still unready after 30 s
             return true;
         }
         c.waitingForWall("last edited node arriving"); // wall-clock: arrival polling, not sim time
         const EditArrivalStats a = World_EditArrivalStats();
-        if (!a.complete && c.wall < 30.0) return false; // arrival can lag AllReady by a frame; keep waiting
+        if (!a.complete && c.wall < 30.0) return false; // wall-clock: arrival can lag AllReady by a frame; keep waiting
         c.check("last edited node arrived", a.complete, std::to_string(a.arrived) + "/" + std::to_string(a.members));
         c.metric("dig-series: ms until last edited node arrived", a.lastMs, "ms");
         return true;
