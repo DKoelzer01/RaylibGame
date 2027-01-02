@@ -138,8 +138,9 @@ enum class NetMsg : uint8_t {
     Contraption = 106,  // server -> joined clients (#3839): a lifted contraption body: its lift, progress or landing (101, 102 are other branches'; 103-105 are #5576's)
     LeyGrid = 107,      // server -> client (#6727): a body's ley grid strength in permille (0-1000) and its anchor count
     InvLayout = 108,    // both ways (#6929): a joined player's whole inventory cell layout
-    SpellLibraryEdit = 109, // client -> server (#2920): keep or remove a spell in the personal library or the team spellbook
-    SpellLibrary = 110, // server -> one player (#2920): their personal library, at the join and after each change (the team's is in TeamStore)
+    ResearchSpend = 109, // client -> server (#5327): spend a carried item at the research table for its aspects
+    SpellLibraryEdit = 110, // client -> server (#2920): keep or remove a spell in the personal library or the team spellbook
+    SpellLibrary = 111, // server -> one player (#2920): their personal library, at the join and after each change (the team's is in TeamStore)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -377,6 +378,7 @@ constexpr size_t kMaxTomePageId = 32, kMaxTomePages = 128; // (#2592) a page id'
 constexpr size_t kMaxFocusItemId = 32, kMaxFocusProgram = 400, kFocusSlots = 6; // (#2595) focus item id, program length, and slots
 struct MsgTomeUnlock { std::string page; }; // (#2592) a page id (tome.txt), at most kMaxTomePageId characters
 struct MsgTomePages { uint32_t version = 0; std::vector<std::string> pages; }; // (#2592) the team's whole set of written pages, and the set's version
+struct MsgResearchSpend { std::string item; }; // client -> server (#5327): an item id, at most 48 characters, as MsgUseItem
 struct MsgFocusEdit { std::string item; uint32_t book = 0; uint8_t slot = 0; std::string program; }; // (#2595) inscribe a spell program into a slot of a focus
 struct MsgFocusSlot { uint32_t book = 0; uint8_t slot = 0; std::string program; }; // (#2595) one slot of a focus book: the program, as the server keeps it
 constexpr size_t kMaxSpellEntryName = 48, kMaxSpellLibraryText = 32 * 1024; // (#2920) bytes: 32 entries are under 17 KB
@@ -849,6 +851,8 @@ void NetWrite(NetWriter& w, const MsgSkillSpend& m);
 bool NetRead(NetReader& r, MsgSkillSpend& m);
 void NetWrite(NetWriter& w, const MsgTomeUnlock& m);
 bool NetRead(NetReader& r, MsgTomeUnlock& m);
+void NetWrite(NetWriter& w, const MsgResearchSpend& m);
+bool NetRead(NetReader& r, MsgResearchSpend& m);
 void NetWrite(NetWriter& w, const MsgTomePages& m);
 bool NetRead(NetReader& r, MsgTomePages& m);
 void NetWrite(NetWriter& w, const MsgFocusEdit& m);

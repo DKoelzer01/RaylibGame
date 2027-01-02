@@ -1,5 +1,6 @@
 #include "explosives.h"
 #include "animals.h"
+#include "creatures.h"
 #include "audio.h"
 #include "combat.h"
 #include "hostserver.h"
@@ -52,6 +53,7 @@ Explosives_BlastStats Explosives_Explode(Scene& world, Planetoid& body, DVec3 ce
     stats.craterEdits = 1;
     if (body.trees) body.trees->addClearing(local, radius); // GUESS: clearing radius = blast radius
     Explosives_Fx(body, local, radius);
+    Noise_Emit(body.id, local, NoiseTune::kExplosion, Animals_Clock(), kPlayerSource | attackerSession); // (#3690) a blast scares the cave
     Host_ChargeFx(body.netId, kChargeFxBlast, local, radius, 0); // the joined players near it (nobody when not hosting)
 
     // One event per victim: Other skips armour/dodge/parry (combat.cpp:232); source is absolute world.

@@ -11,6 +11,7 @@
 #include "imgui.h"
 #include "itemicons.h"
 #include "net.h"
+#include "netclient.h"
 #include "spellicons.h"
 #include "spellstyle.h"
 #include "spelltokens.h"
@@ -181,7 +182,8 @@ void TomeTab_Draw() {
         for (const auto& [id, n] : *asp) { const AspectDef* a = Aspects_Find(id); what += (what.empty() ? "" : ", ") + std::to_string(n) + " " + (a ? a->name : id); }
         if (shown++ % 3) ImGui::SameLine();
         if (ImGui::Button(TextFormat("%s x%d (%s)##spend_%s", d.name.c_str(), inventory.count(d.id), what.c_str(), d.id.c_str())))
-            Tome_SpendItem(tome, me, inventory, d.id);
+            if (gNetRole == NetRole::Client && gNetClient) NetClient_SpendItem(*gNetClient, d.id); // (#5327) the server spends it: local aspects and inventory would be undone by the next MagicState / inventory delta
+            else Tome_SpendItem(tome, me, inventory, d.id);
     }
     if (!shown) ImGui::TextDisabled("Nothing you carry is made of anything you can name yet.");
 }

@@ -220,6 +220,7 @@ void main()
 
     bool Init()
     {
+        const double t0 = GetTime(); // (#2720) first-draw init timing, printed once on the success path
         S.tried = true;
         if (!EnvOn()) return false;
         if (const char* t = getenv("RAYLIBGAME_SKY_PHYS_TINT")) S.tint = std::clamp((float)atof(t), 0.0f, 1.0f);
@@ -240,6 +241,7 @@ void main()
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
         if (!luts) { FreeLut(S.trans); FreeLut(S.multi); FreeLut(S.sky); FreeLut(S.haze); UnloadPrograms(); return false; } // (#3043) the existing fallback: SkyPhys_On returns false, the old analytic sky is used
         glGenVertexArrays(1, &S.vao);
+        LOG_INFO("SkyPhys", "first-draw init: LUTs in %.1f ms\n", (GetTime() - t0) * 1000.0);
         LOG_INFO("SkyPhys", "physical sky on (tint %.2f, exposure %.1f)\n", S.tint, S.exposure);
         return true;
     }

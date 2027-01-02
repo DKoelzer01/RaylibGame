@@ -1934,6 +1934,7 @@ float Animals_Heading(int i) { return i >= 0 && i < (int)animals.size() ? animal
 float Animals_StuckTime(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].stuckTime : 0.0f; } // (#3692)
 void Animals_TestSetHeading(int i, float h) { if (i >= 0 && i < (int)animals.size()) { animals[i].heading = animals[i].prevHeading = h; } } // (#1717)
 double Animals_Clock() { return simClock; }
+float Animals_MenaceLevel(uint32_t session, double now) { const auto m = gMenace.find(session); return m == gMenace.end() ? 0.0f : Menace_Level(m->second, now); }
 int Animals_CaveSites() { return caveSites; }
 bool Animals_CaveSiteDark(const Planetoid& body, Vector3 floor, Vector3 up) { return CaveSiteDarkAt(floor, CaveSiteGridLevel(body, floor, up)); }
 float Animals_CaveSiteLight(const Planetoid& body, Vector3 floor, Vector3 up, bool nearMouth, float depth, bool openSky) {

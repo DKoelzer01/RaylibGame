@@ -15,7 +15,8 @@
 #include <cstdio>
 
 SCENARIO("world/s0-head-source") {
-    s.tags = { "world", "water", "slow" };
+    // #4787: seed 7 is the point of this run; it cold-bakes on purpose (tag bakes exempts it from the #2434 unexpected-cold-bake check).
+    s.tags = { "world", "water", "slow", "bakes" };
     s.world = ScenarioWorld::Planet;
     s.seed = 7;
     s.timeout = 890.0;

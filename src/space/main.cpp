@@ -12010,7 +12010,7 @@ int main(int argc, char** argv)
             if (!loading && !paused) { PROFILE_SCOPE("gu: Settlers_HostTick"); Settlers_HostTick(world, frameDt); } // settler schedule on the host, a client eases its copies (#5576); not on an idle-paused server (#3776)
             if (!loading && !paused) { PROFILE_SCOPE("gu: Arrival_HostTick"); Arrival_HostTick(world, frameDt); } // (#3778) survivor, arrivals, settlement needs; host only
             if (!loading) Arrival_UpdatePrompt(world, ViewEye(world), ViewDir(world), SurvivorUseOpen());
-            if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
+            if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } else if (!loading) LeyGrid_Scan(world); // --host (#311): answer joins (its own marks: #348)
             // #348 soak window (a host with RAYLIBGAME_SOAK_PLAYERS=N): from when N players are online until one leaves (or
             // RAYLIBGAME_SOAK_SECONDS), the frame work time (mean, p99, max), the per-system CPU breakdown and the traffic per client.
             if (!hostSave.empty() && getenv("RAYLIBGAME_SOAK_PLAYERS")) {
@@ -15899,7 +15899,7 @@ int main(int argc, char** argv)
                     static bool barSawRing = false, barClosing = false;
                     static uint64_t nearBaseSeq = 0; static double nearReadyAt = -1.0, nearUncoveredZeroAt = -1.0; static bool nearLogged = false;
                     static double nearTreesAt = -1.0; static std::string nearLastHold; static bool worldIdleLogged = false;
-                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; nearBaseSeq = GetWorldStats().statsSeq; nearReadyAt = nearUncoveredZeroAt = -1.0; nearLogged = false; nearTreesAt = -1.0; nearLastHold.clear(); worldIdleLogged = false; LoadCancel_Reset(); }
+                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; nearBaseSeq = GetWorldStats().statsSeq; nearReadyAt = nearUncoveredZeroAt = -1.0; nearLogged = false; nearTreesAt = -1.0; nearLastHold.clear(); worldIdleLogged = false; gLastLoadReport = LoadReport{}; LoadCancel_Reset(); }
                     const size_t pending = WorldJobs().queued() + WorldJobs().running();
                     float ringProgress = 1.0f;
                     const bool preparing = SpawnPreloadPending(&ringProgress); // first load: the 300 m ring around the spawn (#294)
@@ -15951,10 +15951,10 @@ int main(int argc, char** argv)
                             else if (!buildingsIdle) nearLastHold = "buildings";
                             else if (!treesReady) nearLastHold = "trees";
                         }
-                        if (nearBuilt && !nearLogged) { nearLogged = true; TraceLog(LOG_INFO, "loading: near-area rule (#5668) closed the screen: near nodes ready at %.2f s, trees within 300 m ready at %.2f s, last held: %s", nearReadyAt, nearTreesAt, nearLastHold.c_str()); }
+                        if (nearBuilt && !nearLogged && !barClosing) { nearLogged = true; gLastLoadReport = LoadReport{GetTime() - loadStart, nearReadyAt, nearTreesAt, 1, WorldIdle(), nearLastHold}; printf("loading: near-area rule (#5668) closed the screen: duration %.2f s, ground-2000 m ready %.2f s, trees-300 m ready %.2f s, worldIdleToo %d, last held: %s\n", gLastLoadReport.duration, nearReadyAt, nearTreesAt, gLastLoadReport.worldIdleToo ? 1 : 0, nearLastHold.c_str()); TraceLog(LOG_INFO, "loading: near-area rule (#5668) closed the screen: near nodes ready at %.2f s, trees within 300 m ready at %.2f s, last held: %s", nearReadyAt, nearTreesAt, nearLastHold.c_str()); }
                     }
                     const bool built = !preparing && minWait && (WorldIdle() || nearBuilt);
-                    if (built) { if (loadNearOn && !nearBuilt && !worldIdleLogged) { worldIdleLogged = true; TraceLog(LOG_INFO, "loading: closed by WorldIdle, near nodes at %.2f s, trees at %.2f s, last held: %s", nearReadyAt, nearTreesAt, nearLastHold.c_str()); } barClosing = true; } // fill to the end first (a few frames), then close
+                    if (built) { if (!nearBuilt && !worldIdleLogged && !barClosing) { worldIdleLogged = true; gLastLoadReport = LoadReport{GetTime() - loadStart, nearReadyAt, nearTreesAt, 0, WorldIdle(), nearLastHold}; printf("loading: closed by WorldIdle: duration %.2f s, ground-2000 m ready %.2f s, trees-300 m ready %.2f s, worldIdleToo %d, last held: %s\n", gLastLoadReport.duration, nearReadyAt, nearTreesAt, gLastLoadReport.worldIdleToo ? 1 : 0, nearLastHold.c_str()); if (loadNearOn) TraceLog(LOG_INFO, "loading: closed by WorldIdle, near nodes at %.2f s, trees at %.2f s, last held: %s", nearReadyAt, nearTreesAt, nearLastHold.c_str()); } barClosing = true; } // fill to the end first (a few frames), then close
                     // (#2249) Cancel (or Esc), confirmed in its dialog: back to the menu the load started from, nothing saved.
                     // Only entering a world: a spawn or teleport's screen is mid-game (a respawn, a bed) and has no menu to go
                     // back to. The screen stays up while the dialog is open (the answer decides whether the world opens).

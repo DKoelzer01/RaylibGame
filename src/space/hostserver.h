@@ -120,6 +120,7 @@ int Host_SilentDropped();                             // (#1868) connections clo
 // members of the team whose claim holds the settlers' base plot, else every joined player (plots have no owner of their own).
 void Host_SettlementSay(const Planetoid& body, const std::string& text); // nothing when not hosting
 void Host_Update(Scene& world);                       // per frame: autosave, poll, the handshake, pings, timeouts
+void LeyGrid_Scan(Scene& world);                      // solo scan: report ley anchor counts to the factory, change-only
 bool Host_SaveOnShutdown(Scene& world);               // before the scene goes away
 void Host_Stop();                                     // tells every client the server closed
 bool Host_Listening();

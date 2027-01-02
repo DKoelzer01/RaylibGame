@@ -1978,19 +1978,35 @@ namespace {
     // (#3808) The host alone rebuilds the ley grid from placed AnchorStones, every tick, so place, mining, explosion and a
     // loaded world all reach it; clients only receive MsgLeyGrid. The state is rebuilt (stored) even with no joined peers.
     std::map<uint64_t, std::vector<Vector3>> leyGridSeen; // body id -> stone locals at the last scan
+    std::map<uint64_t, uint32_t> leyAnchorsSent; // body id -> anchor count last reported to the factory (#3794)
+    // (#3794) Report a body's anchor count to the factory, only when it changed since the last report.
+    void ReportLeyAnchorCount(uint64_t body, uint32_t count, std::map<uint64_t, uint32_t>& sent) {
+        if (count == sent[body]) return;
+        sent[body] = count;
+        Factory::SetLeyAnchors(body, count);
+    }
     void SendLeyGridChanges(Scene& world) {
         (void)world; // the scan walks Planetoid::All(); the world argument keeps the call sites uniform
+        { // (#3794) a reset/solo world drops bodies: forget their seen/sent state so a re-scan re-sends anchor counts
+            std::vector<uint64_t> live;
+            for (Planetoid* b : Planetoid::All()) live.push_back(b->id);
+            for (auto it = leyGridSeen.begin(); it != leyGridSeen.end();) { if (std::find(live.begin(), live.end(), it->first) == live.end()) it = leyGridSeen.erase(it); else ++it; }
+            for (auto it = leyAnchorsSent.begin(); it != leyAnchorsSent.end();) { if (std::find(live.begin(), live.end(), it->first) == live.end()) it = leyAnchorsSent.erase(it); else ++it; }
+        }
         for (Planetoid* b : Planetoid::All()) {
             std::vector<Vector3> locals; // no plots: an empty stone list, so a reset body rebuilds to zero
             if (b->plots) for (const auto& plot : b->plots->plots) { const std::vector<Vector3> plotLocals = LeyGrid_StoneLocals(*plot); locals.insert(locals.end(), plotLocals.begin(), plotLocals.end()); }
             const ManaField* f = Magic_FieldFor(*b);
             if (!f) continue; // no field: no rebuild, no send
-            if (leyGridSeen[b->id] == locals) continue; // unchanged since the last scan
-            leyGridSeen[b->id] = locals;
-            const LeyGridState s = LeyGrid_Rebuild(b->id, *f, locals);
-            bool anyJoined = false;
-            for (const auto& [conn, p] : peers) if (p.joined) { anyJoined = true; break; }
-            if (anyJoined) SendToJoined(MsgLeyGrid{ b->id, s.permille, s.anchorCount });
+            const bool changed = leyGridSeen[b->id] != locals;
+            if (changed) {
+                leyGridSeen[b->id] = locals;
+                const LeyGridState s = LeyGrid_Rebuild(b->id, *f, locals);
+                ReportLeyAnchorCount(b->id, s.anchorCount, leyAnchorsSent); // (#3794) queued, no simMutex per frame; only when the count changes
+                bool anyJoined = false;
+                for (const auto& [conn, p] : peers) if (p.joined) { anyJoined = true; break; }
+                if (anyJoined) SendToJoined(MsgLeyGrid{ b->id, s.permille, s.anchorCount });
+            }
         }
     }
     // (#6727) A joiner's snapshot: one MsgLeyGrid per scanned body, from the stored state, whether or not it changed
@@ -2086,6 +2102,37 @@ namespace {
         if (done) TeamEvent(session, "count", "arcane_ritual");
         if (done) { ResearchGate_SelectTeam(TeamOfSession(session)); ResearchGate_MarkRite(id); ResearchGate_SelectTeam(0); }
         return done;
+    }
+    // (#5327) A joined player's research-table spend, validated here: the server's copy of the team page, the item's
+    // aspects and the count, and a research table within 6.0f m of the player. False, nothing changed, on any refusal.
+    static bool Host_SpendItem(Scene& world, uint32_t session, Remote& r, const std::string& item) {
+        (void)world;
+        if (r.survival.dead) return false;
+        if (Tome_Pages().empty()) Tome_Load();
+        const int team = TeamOfSession(session);
+        if (!team) return false;
+        if (!Tome_Team(team).Has("research_table")) return false;
+        if (!Aspects_Of("item:" + item)) return false;
+        if (r.inventory.count(item) <= 0) return false;
+        uint64_t body = 0; Vector3 local{}; double scale = 1.0;
+        if (!RemoteLocal(r, body, local, scale)) return false;
+        const Planetoid* b = Planetoid::findNet(body);
+        if (!b || !b->plots) return false;
+        bool nearTable = false;
+        for (const auto& plot : b->plots->plots) {
+            for (const Part& part : plot->parts) {
+                if (part.type != PartType::ResearchTable) continue;
+                const Int3 c = part.origin;
+                const Vector3 at = plot->toBody({ (c.x + 1) * kCellSize, (c.y + 1) * kCellSize, (c.z + 1) * kCellSize });
+                if (Vector3Distance(at, local) <= 6.0f) nearTable = true;
+            }
+        }
+        if (!nearTable) return false;
+        const std::map<std::string, double> before{ { item, r.inventory.amount(item) } };
+        if (!Tome_SpendItem(Tome_Team(team), r.magic, r.inventory, item)) return false;
+        if (const uint32_t conn = ConnOf(session)) SendInventoryDeltas(conn, r.inventory, before);
+        r.magicSentAt = -1e9;
+        return true;
     }
     // (#5443) A joined player's glyph, judged here: the reading (and so the precision) is the server's own, then the
     // host's rules on the server's copy of the player. def: the rite it named, if any (before: its reagents as they
@@ -2467,6 +2514,7 @@ namespace {
         float dealt = 0.0f;
         const MsgHitResult hr = HitResultOf(session, i, ev, kNetHitMelee); // (#3391)
         const bool fell = Animals_HitNetEvent(netId, ev, drops, false, &dealt, session, Skills_CombatLevel(rit->second.skills), &gear);
+        if (b) Noise_Emit(b->id, at, NoiseTune::kHit, Animals_Clock(), kPlayerSource | session); // (#3690) a joined player's hit raises menace, as the local player's does in animals.cpp MeleeFrame (b is player.nearest; `body` above is its NetId)
         SendHitResult(session, hr, ev, dealt);
         if (fell) CreditKill(session, netId, drops, gear);
         // (#3433) the hit pays the held weapon's skill into this player's SkillState (#3477: the kill too - it pays the rest of the fight)
@@ -3504,6 +3552,7 @@ namespace {
         }
         rm.editTokens -= 1.0;
         ApplyTerrainEdit(*p, e, EditCause::Player); // a joined player's brush, resolved on the host
+        if (dig || till) Noise_Emit(p->id, centre, NoiseTune::kDig, Animals_Clock(), kPlayerSource | session); // (#3690) digging/tilling raises menace, as the local player's does in animals.cpp
         SendToJoined(out); // everyone, the asker too, in the server's order
         SendInventoryDeltas(conn, rm.inventory, before);
         ++editsApplied;
@@ -4376,6 +4425,14 @@ namespace {
                 if (!Host_Study(*hostWorld, it->second.session, rit->second, q)) SendMsg(m.conn, MsgChat{ 0, "Nothing there to study" });
                 return;
             }
+            case NetMsg::ResearchSpend: { // (#5327) spend a carried item at the research table
+                MsgResearchSpend q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Host_SpendItem(*hostWorld, it->second.session, rit->second, q.item);
+                return;
+            }
             case NetMsg::MachineAction: { // (#332) insert, extract, take a slot, fuel; watch / unwatch its screen
                 MsgMachineAction a;
                 if (!it->second.joined || !NetRead(r, a)) return;
@@ -4894,6 +4951,13 @@ static std::vector<Fluid::Focus> HostFluidFoci() {
     return foci;
 }
 
+void LeyGrid_Scan(Scene& world) { SendLeyGridChanges(world); }
+static bool Host_DropDeliverOverflow(const std::string& body, const DVec3& local, const std::string& who, const std::string& item, double left, float heat, int64_t fresh) {
+    if (left <= 0.0 || body.empty()) return false;
+    InvSlot s; s.id = item; s.centi = (int64_t)(left * 100.0 + 0.5); s.heat = heat; s.freshLeft = fresh;
+    return s.centi > 0 && Combat_DropFor(body, local, s, who);
+}
+
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
@@ -4931,13 +4995,20 @@ bool Host_Start(uint16_t port, std::string& status) {
                 if (body) {
                     std::string who;
                     for (const Session& s : sessions) if (s.id == to) who = s.name;
-                    Combat_DropFor(body->name, DVec3(local), InvSlot{ item, 100, heat, data }, who);
+                    if (Combat_DropFor(body->name, DVec3(local), InvSlot{ item, 100, heat, data }, who)) rit->second.inventory.overflowed = false; // (#6951) dropped, not lost
                 }
             }
             return;
         }
         const std::map<std::string, double> before{ { item, rit->second.inventory.amount(item) } };
-        rit->second.inventory.addAmount(item, count, heat, true, fresh); // (#3906) as old as it left the chest
+        const double left = rit->second.inventory.addAmount(item, count, heat, true, fresh); // (#3906) as old as it left the chest
+        if (left > 0.0) { // (#6951) what did not fit drops at their feet, not lost
+            uint64_t bodyId = 0; Vector3 local{}; double scale = 1.0;
+            if (Planetoid* body = RemoteLocal(rit->second, bodyId, local, scale) ? Planetoid::findNet(bodyId) : nullptr) {
+                std::string who; for (const Session& s : sessions) if (s.id == to) who = s.name;
+                if (Host_DropDeliverOverflow(body->name, DVec3(local), who, item, left, heat, fresh)) rit->second.inventory.overflowed = false; // (#6951) dropped, not lost
+            }
+        }
         if (const uint32_t conn = ConnOf(to)) SendInventoryDeltas(conn, rit->second.inventory, before);
     };
     gFactoryCircleTaken = [](uint32_t to, const std::string& item, int count) { // (#5327) the circle's strain, on the take itself
@@ -5305,7 +5376,7 @@ void Host_Stop() {
     treePlantChanges.clear();
     caravanSentRev = 0;
     rockTugSent.clear(); rockTugForce = false;
-    leyGridSeen.clear(); LeyGrid_Clear(); // (#6727) no ley grid carries over to the next world
+    leyGridSeen.clear(); leyAnchorsSent.clear(); LeyGrid_Clear(); // (#6727) no ley grid carries over to the next world
     gNetRole = NetRole::Offline;
 }
 
@@ -5742,6 +5813,18 @@ TEST(HostServer, OnlineMemberHealthReportsTheListenHostsOwnPlayer) {
     EXPECT_FALSE(OnlineMemberHealth("no-such-player-uuid", health)) << "an unknown uuid is offline";
     LocalSession().survival.health = before;
 }
+TEST(HostServer, DeliverOverflowDropsAtFeet6951) {
+    Combat_Reset();
+    EXPECT_FALSE(Host_DropDeliverOverflow("terra", { 0, 60000, 0 }, "bob", "stone", 0.0, 0.0f, -1));
+    ASSERT_TRUE(Host_DropDeliverOverflow("terra", { 0, 60000, 0 }, "bob", "stone", 2.5, 0.0f, 3000));
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("terra", Vector3{ 0, 60000, 0 }, 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, "stone");
+    EXPECT_EQ(pile[0].centi, 250);
+    EXPECT_EQ(pile[0].freshLeft, 3000);
+    Combat_Reset();
+}
 TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     Plot p;
     p.parts.push_back(Part{ PartType::AnchorStone, { 2, 0, 3 }, 0, 0 });
@@ -5779,6 +5862,20 @@ TEST(HostServer, StoppingClearsLeyGridSeen) {
     leyGridSeen[42] = { Vector3{ 1.0f, 2.0f, 3.0f } };
     Host_Stop();
     EXPECT_TRUE(leyGridSeen.empty());
+}
+TEST(HostServer, ReportLeyAnchorCountReachesFactory) {
+    std::map<uint64_t, uint32_t> sent;
+    const uint64_t body = 987654321u;
+    Factory::Start(); Factory::Reset();
+    ReportLeyAnchorCount(body, 2, sent);
+    EXPECT_EQ(sent[body], 2u);
+    Factory::WaitTicks(1);
+    EXPECT_GE(Factory::LeyGridMana(body, 0), 200u);
+    const uint32_t mana = Factory::LeyGridMana(body, 0);
+    ReportLeyAnchorCount(body, 0, sent);
+    Factory::WaitTicks(1);
+    EXPECT_EQ(Factory::LeyGridMana(body, 0), mana);
+    Factory::Stop();
 }
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
@@ -6300,6 +6397,36 @@ TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
     r.tick = SimTick() - 10 * kSimHz;
     StepRemotes(world);
     EXPECT_NEAR(Potion_Left(r.potions, (int)PotionEffect::NightVision), 20.0f, 0.1f) << "potion timers run on the server";
+    remotes.erase(id);
+    world.objects.clear();
+}
+
+TEST(HostMagic, SpendItemIsCheckedByTheServer) {
+    ASSERT_TRUE(Magic_Enabled());
+    ASSERT_TRUE(remotes.empty());
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Tome_Load());
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("spend", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const uint32_t id = 0xF5329u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    r.player.position = DVec3(0.0, 101.0, 0.0);
+    r.inventory.add("iron_ingot", 2);
+    Session s; s.id = id; s.uuid = PlayerId_FromName("unit-spend"); sessions.push_back(s);
+    const int team = Teams_CreateSolo(s.uuid, "unit-spend");
+    EXPECT_FALSE(Host_SpendItem(world, id, r, "iron_ingot")) << "no research_table page";
+    EXPECT_EQ(r.inventory.count("iron_ingot"), 2);
+    EXPECT_TRUE(r.magic.aspects.empty());
+    Tome_Team(team).pages.insert("research_table");
+    EXPECT_FALSE(Host_SpendItem(world, id, r, "iron_ingot")) << "no table nearby";
+    EXPECT_EQ(r.inventory.count("iron_ingot"), 2);
+    EXPECT_TRUE(r.magic.aspects.empty());
+    sessions.pop_back();
     remotes.erase(id);
     world.objects.clear();
 }

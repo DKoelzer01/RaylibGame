@@ -360,7 +360,7 @@ void MachineSounds_Reset() {
 
 void MachineSounds_Update(Scene& world, float dt) {
     (void)world; (void)dt;
-    if (!Audio_Active()) return;
+    if (!Audio_Active() && !Audio_CaptionsWanted()) return;
     const double now = GetTime();
     if (now < nextScan) return;
     nextScan = now + 0.25;
@@ -457,6 +457,7 @@ void MachineSounds_Update(Scene& world, float dt) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1243): hums by type, cues by state change, the bed's growth, the nearest-first pick ----
 #include "unit_helpers.h"
+#include "subtitles.h"
 #include <set>
 
 TEST(MachineSounds, CueLevelsInShippedFile) {
@@ -605,6 +606,24 @@ TEST(MachineSounds, LinesByPartAndWhenTheySound) {
     EXPECT_TRUE(MachineSound_LineActive(MachineLine::Pipe, false, false, true, false));
     EXPECT_FALSE(MachineSound_LineActive(MachineLine::Cable, true, true, true, false));
     EXPECT_TRUE(MachineSound_LineActive(MachineLine::Cable, false, false, false, true));
+}
+
+TEST(MachineSounds, CaptionsWantedRunsWithoutDevice) {
+    SubtitleLevel lvl = Subtitles_Level();
+    Planetoid* savedNearest = player.nearest;
+    Subtitles_SetLevel(SubtitleLevel::All);
+    player.nearest = nullptr;
+    Audio_DebugFailDevice(true);
+    Audio_Init();
+    Audio_DebugFailDevice(false);
+    ASSERT_FALSE(Audio_Active());
+    ASSERT_TRUE(Audio_CaptionsWanted());
+    const int before = Audio_DebugInactiveCount();
+    MachineSounds_Update(UnitTest::FieldOnlyScene(), 0.016f);
+    EXPECT_EQ(before + 1, Audio_DebugInactiveCount()); // the gate consulted Audio_Active exactly once, then ran into the no-planet return
+    Audio_Shutdown();
+    Subtitles_SetLevel(lvl);
+    player.nearest = savedNearest;
 }
 
 TEST(MachineSounds, ManyLinesKeepToTheVoiceCap) {

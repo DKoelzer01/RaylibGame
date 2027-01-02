@@ -894,7 +894,9 @@ namespace {
                     if (!Potion_LoadLine(p, line.c_str())) MagicSight_LoadLine(m, line.c_str());
                     a = b + 1;
                 }
+                const bool shown = c.magic.shown; // (#5327) the host never sets shown: keep the client's own toggle
                 c.magic = m;
+                if (c.magic.sight) c.magic.shown = shown;
                 c.potions = p;
                 ++c.magicStates;
                 CastGate_MagicState(c.cast); // (#2597) the pool is the server's again: nothing spent is pending
@@ -1255,6 +1257,17 @@ void NetClient_Update(NetClient& c) {
     }
     if (c.state == NetClient::State::Joined) // (#1735) the belts play on; a drifted replica asks for a snapshot
         for (const BeltClient::Key& k : c.belts.advance(GetFrameTime(), now)) SendMsg(c, MsgBeltResync{ k.first, k.second });
+    if (c.state == NetClient::State::Joined && !c.bpQueue.empty() && now >= c.bpNext) {
+        // One blueprint part per 0.25 s (4/s): the host's kPartRate/kPartBurst, far under NetGuard's 30/s burst 60.
+        // Refusals arrive as PartRefused and are not retried.
+        const Part part = c.bpQueue.front(); c.bpQueue.erase(c.bpQueue.begin());
+        MsgPartRequest q;
+        q.seq = ++c.partSeq; q.op = NetPartOp::Place; q.body = c.bpBody; q.plot = c.bpPlot;
+        q.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
+        q.partIndex = 0;
+        SendMsg(c, q);
+        c.bpNext = now + 0.25;
+    }
     if (now - c.lastHeard > kClientSilentTimeout || !Net_IsConnected(c.conn)) { c.bye = NetBye::TimedOut; End(c, NetClient::State::Closed); }
 }
 
@@ -1576,6 +1589,20 @@ uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* 
     if (remove && !plot) return 0;
     SendMsg(c, q);
     return q.seq;
+}
+
+int NetClient_QueueBlueprintParts(NetClient& c, const Planetoid& body, const Plot& plot, const std::vector<Part>& parts, Int3 origin) {
+    if (c.state != NetClient::State::Joined) return 0;
+    std::vector<Part> kept;
+    for (Part p : parts) { // support order: lower parts first
+        p.origin.x += origin.x; p.origin.y += origin.y; p.origin.z += origin.z;
+        if (plot.canPlace(p)) kept.push_back(p); // already there or blocked: skipped, as Blueprint_Place does
+    }
+    std::stable_sort(kept.begin(), kept.end(), [](const Part& a, const Part& b) { return a.origin.y < b.origin.y; });
+    c.bpQueue = std::move(kept); // a new blueprint replaces any pending queue
+    c.bpBody = body.netId; c.bpPlot = plot.id;
+    c.bpNext = GetTime(); // the first part may go at once
+    return (int)c.bpQueue.size();
 }
 
 bool NetClient_ApplyBeltEdit(Plot& plot, const MsgPlotEdit& e) {
@@ -1932,6 +1959,10 @@ void NetClient_UseItem(NetClient& c, const std::string& item) {
 }
 void NetClient_Study(NetClient& c, const MsgStudy& m) {
     if (c.state == NetClient::State::Joined) SendMsg(c, m);
+}
+void NetClient_SpendItem(NetClient& c, const std::string& item) {
+    if (c.state != NetClient::State::Joined || item.empty()) return;
+    SendMsg(c, MsgResearchSpend{ item });
 }
 bool NetClient_SendRift(NetClient& c, NetRiftOp op, uint64_t body, uint8_t end) {
     if (c.state != NetClient::State::Joined) return false;

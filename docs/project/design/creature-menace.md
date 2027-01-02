@@ -16,8 +16,11 @@ Only player noise with a cave creature within 48 m (GUESS) counts: menace += 5 x
 | Footstep, by surface, pace, posture | about 0.4 walking on stone, less crouched | about 2 |
 | Dig or swing stroke | 1.2 | 6 |
 | Melee hit | 2.0 | 10 |
+| Gunshot (firearm/energy launcher) | 3.0 | 15 |
+| Explosion | 4.0 | 20 |
 
-Not heard yet (later): gunshots, explosions, machines, dropped items, a remote player's digging and hits.
+Not heard yet (later): machines, dropped items. Explosions are wired in
+`Explosives_Explode` but nothing in the game triggers them yet.
 
 ## States
 - **Calm**: the creature brain as before (idle, alert at a noise, chase), but a cave creature makes no alert call when it
@@ -39,7 +42,7 @@ The host keeps every player's menace and decides; clients get the movement and t
 (no protocol change). A creature near two players withdraws if either is at the cap.
 
 ## Later slices
-1. More noise sources (gunshots, explosions, machines, remote players' digging and hits).
+1. More noise sources (machines, remote players' digging and hits).
 2. A middle band (at 60, GUESS): more alert calls and creatures drifting toward the noise.
 3. Body language for the warning and the retreat (pose, a distinct warning sound and caption), a longer ceiling-drop
    rattle, mouth creatures (scavengers).

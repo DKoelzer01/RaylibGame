@@ -39,7 +39,7 @@ enum class PartType : uint8_t;
 constexpr int kTicksPerSecond = 20;
 
 enum class MachineStatus : uint8_t { Idle, Working, NoPower, Overvoltage, OutputFull, NoFuel, NoLoad, NoWater,
-                                     NoDeposit, Depleted, TooClose }; // (#2071) a drill's
+                                     NoDeposit, Depleted, TooClose, NoAnchor }; // (#2071) a drill's
 const char* MachineStatusName(MachineStatus s);
 
 // A campfire's fire (#1103): by itself it lights when it has fuel and something to cook; a player can light it with nothing
@@ -230,6 +230,10 @@ namespace Factory {
     bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
+    // (#3794) The ley grid's anchor count for a body (host-fed, unsaved): a glyph crusher needs an
+    // anchor and enough of its body's stock to pay its job's cost.
+    void SetLeyAnchors(uint64_t body, uint32_t anchors);
+    uint32_t LeyGridMana(uint64_t body, uint32_t plot); // (#3794) legacy: the body's remaining factory-side ley mana; 0 if no such body
     // (#1271 L6c) A machine of several recipes makes only `item`'s (its first output); "" any (the first its inputs allow).
     void SetPick(uint64_t bodyId, uint32_t plotId, int part, const std::string& item);
     // (#1271 L6b) Machine recipes making these items never start (the team's research has not unlocked them); replaces the last list.
@@ -285,6 +289,7 @@ namespace Factory {
     // down in Minecraft; what doesn't fit goes back as Insert's leftovers do. Not a chest: as Insert (machines route inputs).
     void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // centi (#1102): a fraction more; fresh (#3802): ticks the sending stack carries, -1 = untracked
     void SetCursorSink(void (*sink)(const std::string& item, int count, float heat, const std::string& data, int64_t fresh)); // heat: 1 fresh out of a heating machine (#580); data (#1446): one item's record; fresh (#3802): ticks the stack carries, -1 = untracked
+    void SetSpillSink(void (*sink)(const std::string& item, double amount, float heat, int64_t fresh)); // (#6951) what a `back` addAmount did not fit: drop it at the feet, not lose it
     void (*CursorSink())(const std::string& item, int count, float heat, const std::string& data, int64_t fresh); // (#854) the one set (a joined client puts a server take on the cursor)
     // Water pumps (waterworks): water units in a pump's outputs (as of the last tick), and removing
     // them as they go down its pipes.

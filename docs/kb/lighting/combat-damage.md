@@ -33,6 +33,6 @@ status: reviewed
 
 **Crits (#3356)** come from `crit_chance` / `crit_dmg` affixes, a 5 % knife base (`kKnifeBaseCrit`) and skill stats (`SkillPlay_CritStatsOf`); a keystone can also force a back-hit crit (`SkillPlay_ApplyKeystoneHit`). They are rolled where the event is built, not in `Combat_DamageFor`: melee.cpp `Weapon_HitEvent` (host), animals.cpp `MeleeFrame` (local), ranged.cpp `ShotDamage`. A crit multiplies both components by 1.5 + bonus. A joined client's prediction never rolls (`Crit_RollAuthoritative`). Tests seed with `Crit_Seed`.
 
-**Death.** `Combat_OnDeathFor`: peaceful, tools wear a tenth; easy and normal also lose a tenth of each resource stack; hard (or the death_drops grave setting) makes a grave. Others may loot it after 15 min, never inside the owner team's claim.
+**Death.** `Combat_OnDeathFor`: peaceful, tools wear a tenth; easy and normal also lose a tenth of the total carried of each resource kind (inventory plus every held pack), rounded down to whole units; hard (or the death_drops grave setting) makes a grave. Others may loot it after 15 min, never inside the owner team's claim.
 
 **Tests:** scenarios `combat/damage-types`, `combat/poise`, `combat/parry-dodge`; unit suites `Damage`, `Poise`, `Combat`. Switches: `RAYLIBGAME_COMBAT1/3/4=0`. Adding a `DamageEvent` field: check `lighting.contract-multiplayer`.
