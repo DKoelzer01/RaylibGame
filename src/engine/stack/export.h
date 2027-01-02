@@ -1184,6 +1184,15 @@ inline bool Export(const ExportOptions& o) {
     const double worldSecs = secs(t0);
     const auto t1 = std::chrono::steady_clock::now();
     if (!r.ok) { printf("export: %s\n", r.error.c_str()); return false; }
+    if (const char* d = getenv("C8_DUMP10"); d && d[0]) { // (#6809 scratch, print only) the world at 10 m as SampleGrid writes it
+        const OutGrid t = SampleGrid(r, 0, 0, 10, world);
+        const Field &cw = r.fields.at("course10.water"), &wr = r.fields.at("weather5.wear");
+        std::vector<int32_t> c(t.h.size()), w(t.h.size());
+        for (int j = 0; j < t.g.h; ++j) for (int i = 0; i < t.g.w; ++i) { const size_t k = (size_t)j * t.g.w + i; c[k] = cw.sample(i * 10, j * 10); w[k] = wr.sample(i * 10, j * 10); }
+        FILE* f = fopen(d, "wb"); if (!f) return false;
+        for (const std::vector<int32_t>* v : { &t.h, &t.water, (const std::vector<int32_t>*)&c, (const std::vector<int32_t>*)&w }) fwrite(v->data(), 4, v->size(), f);
+        fclose(f); printf("export: dumped %d x %d\n", t.g.w, t.g.h); return true;
+    }
     const int64_t innerX = (o.fineX - o.innerSide / 2) / 10 * 10, innerY = (o.fineY - o.innerSide / 2) / 10 * 10;
     Config in = c;
     in.area = { innerX, innerY, innerX + o.innerSide, innerY + o.innerSide };
