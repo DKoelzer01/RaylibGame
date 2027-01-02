@@ -80,7 +80,6 @@ SCENARIO("factory/chest-overflow") {
         c.waitingFor(TextFormat("stone accounted for: %g of %d", total, expected));
         if (total < expected && c.t < 30.0) return false;
         c.eq("stone in inventory or dropped", total, (double)expected);
-        inventory.overflowed = false; // the flag the failed addAmount set; the game clears it after warning
         c.check("no overflowed flag after the drops", !inventory.overflowed);
         return true;
     });
