@@ -29,7 +29,7 @@ void main()
     // limb-glow gradient further out stay on plain bilinear, as smooth sky already does.
     float d = dot(normalize(fragPosition), rimDir);
     float p = rimPR.y * sqrt(max(1.0 - d * d, 0.0));
-    if (rimPR.x > 0.0 && abs(p - rimPR.x) < 0.02 * rimPR.x) {
+    if (rimPR.x > 0.0 && d > 0.0 && abs(p - rimPR.x) < 0.02 * rimPR.x) {
         vec2 step = 1.0 / halfSize;
         c = brighterOf(c, texture(texture0, uv + vec2(step.x, 0.0)));
         c = brighterOf(c, texture(texture0, uv - vec2(step.x, 0.0)));
