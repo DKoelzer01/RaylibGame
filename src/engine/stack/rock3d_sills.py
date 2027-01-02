@@ -8,6 +8,7 @@ import heapq
 import math
 
 from rock3d_contacts import Fld, River
+from rock3d_held import Held
 
 OVER = 100  # mm: less is no rise
 
@@ -37,23 +38,40 @@ def sills(folder, name, places, spans, pond, lake, wet, ground, flood, dry):
             depth[p] = depth[p] or depth[p - 1]
             width[p] = width[p] or width[p - 1]
 
-    low, below, excess = [None] * n, [None] * n, [0] * n  # lowest bed upstream and where it lies
-    for p in order:
-        x, y = places[p][0], places[p][1]
-        z = places[p][9]
-        wetlake = lake.at(round(x / 25), round(y / 25)) > 500
-        here = (z, p)
-        if wetlake:
+    held = Held(folder)
+
+    def lows(new):  # lowest bed upstream and where it lies; new: a lake restarts it only where the 10 m ground holds it
+        low, below, excess = [None] * n, [None] * n, [0] * n
+        for p in order:
+            x, y = places[p][0], places[p][1]
+            z = places[p][9]
+            wetlake = lake.at(round(x / 25), round(y / 25)) > 500
             ci, cj = math.floor((x + 12) / 25), math.floor((y + 12) / 25)
-            at = max((pond[(ci + u, cj + v)] for u in (-1, 0, 1) for v in (-1, 0, 1) if (ci + u, cj + v) in pond), default=None)
-            here = (z if at is None else at, p)
-            low[p], below[p] = here
-        elif low[p] is None or z <= low[p]:
-            low[p], below[p] = here
-        excess[p] = 0 if wetlake or z <= 0 else z - low[p]
-        a = after[p]
-        if a is not None and (low[a] is None or low[p] < low[a]):
-            low[a], below[a] = low[p], below[p]
+            near = [(ci + u, cj + v) for u in (-1, 0, 1) for v in (-1, 0, 1) if (ci + u, cj + v) in pond]
+            top = max(near, key=pond.__getitem__, default=None)
+            at = None if top is None else pond[top]
+            if new and wetlake:  # the lowest ground across, and what the 10 m ground holds there
+                q = min(across[p], key=lambda a: ground.lin(*a))
+                g = held.id.get(top)
+                wetlake = g is not None and held.holds(g) and min(at, held.at(*q)) > z
+                at = min(at, held.at(*q)) if wetlake else at
+            here = (z, p)
+            if wetlake:
+                here = (z if at is None else at, p)
+                low[p], below[p] = here
+            elif low[p] is None or z <= low[p]:
+                low[p], below[p] = here
+            excess[p] = 0 if wetlake or z <= 0 else z - low[p]
+            a = after[p]
+            if a is not None and (low[a] is None or low[p] < low[a]):
+                low[a], below[a] = low[p], below[p]
+        return low, below, excess
+
+    low, below, excess = lows(True)
+    was = lows(False)[2]
+    print('R3 %s LAKEPLACES: %.2f km of the traced line restart at a lake before, %.2f km now' % (name, sum(lake.at(round(p[0] / 25), round(p[1] / 25)) > 500 for p in places) * 0.01,
+          sum(lake.at(round(p[0] / 25), round(p[1] / 25)) > 500 and excess[i] == 0 and below[i] == i for i, p in enumerate(places)) * 0.01))
+    old30(name, places, after, was, excess, depth)
 
     root = list(range(n))
 
@@ -155,6 +173,30 @@ def sills(folder, name, places, spans, pond, lake, wet, ground, flood, dry):
             now = flooded(a, rising([None if v is None else v - cut[i] for i, v in enumerate(values)]))
             print('R3 %s CUT %s, pools left to the never-rising level, %s: %.1f ha more dry land under water than today, %.1f ha under today only' % (
                 name, what, reading, len(now - before) * 25 / 1e4, len(before - now) * 25 / 1e4))
+
+
+def old30(name, places, after, was, excess, depth):  # the ten deepest sills of the old rule, and their cut under the new one
+    root = list(range(len(places)))
+
+    def find(p):
+        while root[p] != p:
+            root[p] = root[root[p]]
+            p = root[p]
+        return p
+
+    for p in range(len(places)):
+        a = after[p]
+        if a is not None and was[p] > OVER and was[a] > OVER:
+            root[find(p)] = find(a)
+    rises = {}
+    for p in range(len(places)):
+        if was[p] > OVER:
+            rises.setdefault(find(p), []).append(p)
+    big = [v for v in rises.values() if max(was[p] for p in v) > depth[max(v, key=was.__getitem__)]]
+    for rank, v in enumerate(sorted(big, key=lambda v: -max(was[p] for p in v))[:10]):
+        c = max(v, key=was.__getitem__)
+        print('R3 %s OLD %d: at %.0f %.0f: was %.2f m, now %.2f m there; most on the old stretch now %.2f m; depth %.2f' % (
+            name, rank + 1, places[c][0], places[c][1], was[c] / 1000, excess[c] / 1000, max(excess[p] for p in v) / 1000, depth[c] / 1000))
 
 
 def deepest(folder, name, places, after, big, excess, below, depth, stages, bed, sampled, across, names):
