@@ -511,6 +511,7 @@ void TerrainGpu_Pump() {
     }
     for (Slot& sl : S.slots) {
         if (sl.fence || !sl.jobs.empty()) continue;
+        sl.editBatch = false;
         bool editBatch = false;
         uint64_t playerBatchId = 0;
         { // (#6170 edit-fast) peek: a player edit at the front earns the full-size batch below, but only if no slot already holds one
