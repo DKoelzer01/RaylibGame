@@ -3093,10 +3093,6 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         // (#1214) asleep (nothing could start, nothing changed since): the same answer as a search, without one
         if (m.dirty) m.asleep = false;
         if (m.asleep && sleepOn) { m.status = m.drill ? DrillBlocked(ps.body, m) : MachineStatus::Idle; continue; } // (#2071: why a drill waits)
-        if (m.type == PartType::GlyphCrusher) { // (#3794) no anchor, or grant cannot cover the job's cost: no work at all
-            const auto lb = leyBodies.find(ps.body); // (#3794) read-only during parallel TickPlots
-            if ((lb == leyBodies.end() || lb->second.anchors == 0) || m.leyGrant < (uint32_t)GlyphCrusherManaCost(m)) { m.status = MachineStatus::NoAnchor; continue; }
-        }
         // Inputs are only checked when a craft starts and taken when it finishes (#193): take an input out
         // meanwhile and the craft is cancelled, its progress lost. Fuel has its own slot (#194).
         auto inputsHere = [&](const Recipe& r) {
@@ -3118,6 +3114,14 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 continue;
             }
             if (m.recipe < 0) { m.status = MachineStatus::Idle; m.asleep = true; continue; } // asleep until items arrive (#1214: really now)
+        }
+        // (#3794) a crusher's whole job cost was charged at job start by GrantLeyMana (leyGrant marks it),
+        // whether the recipe was picked there or just above; uncharged (no anchor / stock too low) it waits,
+        // but a full output still reaches the OutputFull check below
+        if (m.type == PartType::GlyphCrusher && m.recipe >= 0 && m.progress == 0 && m.leyGrant == 0) {
+            const Recipe& r0 = tables.recipes[m.recipe];
+            bool inputsOk = true; for (const Stack& s : r0.in) if (CountItems(m.in.data(), kSlots, s.item) < s.count) inputsOk = false;
+            if (inputsOk) { m.status = MachineStatus::NoAnchor; continue; }
         }
         const Recipe& r = tables.recipes[m.recipe];
         const int rTicks = TicksOf(m, r), rEu = EuOf(m, r); // (#1427 L7a) overclocked under its machine's tier
@@ -3211,12 +3215,6 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 if (gradeExtra > 0 && AddItems(trial, kSlots, r.out[0].item, gradeExtra) > 0) fits = false;
             }
             if (!fits) { m.status = MachineStatus::OutputFull; continue; }
-            if (m.type == PartType::GlyphCrusher) { // (#3794) pay the job's grid mana once its outputs fit
-                const int cost = GlyphCrusherManaCost(m);
-                const auto lb = leyBodies.find(ps.body); // (#3794) read-only during parallel TickPlots
-                if ((lb == leyBodies.end() || lb->second.anchors == 0) || m.leyGrant < (uint32_t)cost) { m.status = MachineStatus::NoAnchor; continue; }
-                m.leyGrant -= (uint32_t)cost;
-            }
             if (m.drill) {
                 m.depBudget = std::max(0, m.depBudget - 1); m.gradeCarry = gradeCarry;
                 if (gradeExtra > 0) { made += gradeExtra; ps.stats.items[r.out[0].item].made.add(gradeExtra); if (ps.completed.size() < 4096) ps.completed.emplace_back(r.out[0].item, gradeExtra); }
@@ -3416,8 +3414,9 @@ void ApplyLeyAnchors(uint64_t body, uint32_t anchors) {
     leyBodies[body].anchors = anchors;
     for (PlotSim& ps : plots) if (ps.body == body) for (Machine& m : ps.machines) if (m.type == PartType::GlyphCrusher) { m.dirty = true; m.asleep = false; }
 }
-// (#3794) Refill each body's stock by 100 per anchor per tick (cap 100000), then hand grants to GlyphCrushers in
-// (body, plot, part) order, deducting from that body's stock. Serial, deterministic, before TickPlots.
+// (#3794) Refill each body's stock by 100 per anchor per tick (cap 100000), then charge each
+// unstarted crusher its whole job cost once, in (body, plot, part) order, deducting from that
+// body's stock. Serial, deterministic, before TickPlots. progress > 0 is already paid: skip it.
 void GrantLeyMana() {
     for (auto& [body, lb] : leyBodies) if (lb.anchors > 0) lb.mana = std::min(100000u, lb.mana + lb.anchors * 100u);
     struct Ref { uint64_t body; uint32_t plot; int part; Machine* m; };
@@ -3427,11 +3426,24 @@ void GrantLeyMana() {
     std::sort(refs.begin(), refs.end(), [](const Ref& a, const Ref& b) { return std::tie(a.body, a.plot, a.part) < std::tie(b.body, b.plot, b.part); });
     for (const Ref& r : refs) {
         Machine& m = *r.m;
-        bool hasInput = false; for (const Stack& s : m.in) if (s.count > 0) hasInput = true; // a crusher with nothing to crush gets no grant
+        if (m.progress != 0) continue; // already paid at job start (incl. after load)
+        m.leyGrant = 0; // charged-this-tick marker: reset, set below only if this job is paid for
+        if (m.recipe < 0) PickRecipe(m);
+        if (m.recipe < 0) continue;
+        const Recipe& rec = tables.recipes[m.recipe];
+        bool inputsOk = true;
+        for (const Stack& s : rec.in) if (CountItems(m.in.data(), kSlots, s.item) < s.count) inputsOk = false;
+        if (!inputsOk) continue;
+        Stack trial[kSlots];
+        std::copy(m.out, m.out + kSlots, trial);
+        bool fits = true;
+        for (const Stack& s : rec.out) if (AddItems(trial, kSlots, s.item, s.count) > 0) fits = false;
+        if (!fits) continue;
         auto it = leyBodies.find(r.body);
-        const uint32_t grant = !hasInput || it == leyBodies.end() ? 0 : std::min<uint32_t>((uint32_t)GlyphCrusherManaCost(m), it->second.mana);
-        if (it != leyBodies.end()) it->second.mana -= grant;
-        m.leyGrant = grant;
+        const int cost = GlyphCrusherManaCost(m);
+        if (it == leyBodies.end() || it->second.anchors == 0 || it->second.mana < (uint32_t)cost) continue;
+        it->second.mana -= (uint32_t)cost;
+        m.leyGrant = (uint32_t)cost;
         m.dirty = true; m.asleep = false;
     }
 }
@@ -10101,8 +10113,8 @@ TEST(Factory, AMachineMakesComposedCopiesAndConveyorsLeaveRecordsAlone) {
     for (int item : wanted) wants[item] = 0;
     plots.clear(); plotIndexDirty = true; pendingStates.clear();
 }
-// (#3794) Two glyph crushers on one body share one stock: grants go in (body, plot, part) order, and an
-// anchor message never restores spent mana.
+// (#3794) Two glyph crushers on one body share one stock: each job's whole cost (100) is
+// charged once at job start in (body, plot, part) order; no anchor costs nothing.
 TEST(Factory, GlyphCrusherSharesOneBodyStock) {
     LoadRecipes();
     plots.clear(); pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); leyBodies.clear(); plotIndexDirty = true;
@@ -10127,30 +10139,56 @@ TEST(Factory, GlyphCrusherSharesOneBodyStock) {
     InsertInto(m7, tables.item("iron_ore"), 2, false, b);
     InsertInto(m8, tables.item("iron_ore"), 2, false, b);
     long long made = 0; int active = 0;
-    GrantLeyMana(); // (a) no anchors: no refill, no grants
-    for (int t = 0; t < 30; ++t) TickPlot(*ps7, 1, made, active);
-    for (int t = 0; t < 30; ++t) TickPlot(*ps8, 1, made, active);
+    auto tickBoth = [&](int ticks) { for (int t = 0; t < ticks; ++t) { GrantLeyMana(); TickPlot(*ps7, 1, made, active); TickPlot(*ps8, 1, made, active); } };
+    tickBoth(30); // no anchors: NoAnchor, progress 0, stock untouched
     EXPECT_EQ(m7.status, MachineStatus::NoAnchor);
     EXPECT_EQ(m8.status, MachineStatus::NoAnchor);
     EXPECT_EQ(m7.progress, 0);
     EXPECT_EQ(m8.progress, 0);
-    ApplyLeyAnchors(9, 1); GrantLeyMana(); // (b) stock 100: plot 7 first in order
-    for (int t = 0; t < 30; ++t) TickPlot(*ps7, 1, made, active);
-    for (int t = 0; t < 30; ++t) TickPlot(*ps8, 1, made, active);
-    EXPECT_EQ(CountItems(m7.out, kSlots, tables.item("iron_crushed")), 3);
-    EXPECT_EQ(m7.leyGrant, 0u);
-    EXPECT_EQ(m8.status, MachineStatus::NoAnchor);
-    EXPECT_EQ(CountItems(m8.out, kSlots, tables.item("iron_crushed")), 0);
-    ApplyLeyAnchors(9, 1); // (c) same count again: no grant, spent mana stays spent
     EXPECT_EQ(leyBodies[9].mana, 0u);
-    for (int t = 0; t < 30; ++t) TickPlot(*ps8, 1, made, active);
-    EXPECT_EQ(m8.status, MachineStatus::NoAnchor);
-    EXPECT_EQ(CountItems(m8.out, kSlots, tables.item("iron_crushed")), 0);
-    GrantLeyMana(); // (d) refill +100, handed to plot 8 as its grant
-    EXPECT_EQ(leyBodies[9].mana, 0u);
-    EXPECT_EQ(m8.leyGrant, 100u);
-    for (int t = 0; t < 30; ++t) TickPlot(*ps8, 1, made, active);
+    ApplyLeyAnchors(9, 1); // 1 anchor: 100/tick refill
+    tickBoth(30);
+    EXPECT_EQ(CountItems(m7.out, kSlots, tables.item("iron_crushed")), 3); // each job completed once
     EXPECT_EQ(CountItems(m8.out, kSlots, tables.item("iron_crushed")), 3);
+    EXPECT_EQ(leyBodies[9].mana, 2800u); // 30 ticks * 100 refill - 200 charged (100 per job)
+    // an idle crusher costs 0: further ticks with no inputs refill only
+    tickBoth(10);
+    EXPECT_EQ(leyBodies[9].mana, 3800u);
+    tables.recipes.resize(nRecipes);
+    recipesOf[(int)r.machine].pop_back();
+    for (int item : wanted) wants[item] = 0;
+    plots.clear(); plotIndexDirty = true; leyBodies.clear();
+}
+// (#3794) One crusher, one anchor: a 20-tick job costs 100 once, not per tick.
+TEST(Factory, GlyphCrusherJobChargedOncePerJob) {
+    LoadRecipes();
+    plots.clear(); pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); leyBodies.clear(); plotIndexDirty = true;
+    const size_t nRecipes = tables.recipes.size();
+    decltype(tables.recipes)::value_type r; r.machine = PartType::GlyphCrusher; r.ticks = 20; r.eu = 1;
+    r.in = { Stack{ tables.item("iron_ore"), 2 } };
+    r.out = { Stack{ tables.item("iron_crushed"), 3 } };
+    r.tier = MachineTiers_Tiered(r.machine) ? MachineTiers_First(r.machine) : MachineTiers_ForVolts(Def(r.machine).volts);
+    tables.recipes.push_back(r);
+    recipesOf[(int)r.machine].push_back((int)nRecipes);
+    std::vector<uint8_t>& wants = wantsOf[(int)r.machine];
+    std::vector<int> wanted;
+    for (const Stack& s : r.in) { if (s.item >= (int)wants.size()) wants.resize(s.item + 1, 0); if (!wants[s.item]) wanted.push_back(s.item); wants[s.item] = 1; }
+    ApplyLayout(OracleLayout(7, { { PartType::GlyphCrusher, 0, 0 } }, {}, {}));
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps);
+    Machine& m = ps->machines[ps->byPart.at(0)];
+    int b = 0;
+    InsertInto(m, tables.item("iron_ore"), 2, false, b);
+    ApplyLeyAnchors(9, 1);
+    long long made = 0; int active = 0;
+    auto tick = [&](int ticks) { for (int t = 0; t < ticks; ++t) { GrantLeyMana(); TickPlot(*ps, 1, made, active); } };
+    tick(30); // one 20-tick job, then idle
+    EXPECT_EQ(CountItems(m.out, kSlots, tables.item("iron_crushed")), 3);
+    EXPECT_EQ(leyBodies[9].mana, 2900u); // 30 * 100 refill - 100 charged once (not 20 * 100)
+    InsertInto(m, tables.item("iron_ore"), 2, false, b);
+    tick(30); // second job costs another 100
+    EXPECT_EQ(CountItems(m.out, kSlots, tables.item("iron_crushed")), 6);
+    EXPECT_EQ(leyBodies[9].mana, 5800u); // 60 * 100 refill - 200 charged
     tables.recipes.resize(nRecipes);
     recipesOf[(int)r.machine].pop_back();
     for (int item : wanted) wants[item] = 0;
