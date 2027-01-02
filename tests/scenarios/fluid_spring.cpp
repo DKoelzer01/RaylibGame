@@ -59,39 +59,7 @@ Current CurrentRound(const ScenarioCtx& c) {
     const Vector3 up = Vector3Normalize(S.spring);
     const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
     const Vector3 t2 = Vector3CrossProduct(up, t1);
-    auto giveUp = [&](float x, float y, const char* which, bool topOk, const s0spot::Sample& top, float midH, bool midOk, const s0spot::Sample& mid) -> Current {
-        const Vector3 dir = Vector3Normalize(Vector3Add(S.spring, Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y))));
-        const float topDepth = topOk ? top.surfM - top.bedM : NAN;
-        const float midDepth = midOk ? mid.surfM - mid.bedM : NAN;
-        fprintf(stderr, "springdiag return=%s x=%.2f y=%.2f ground=%.3f topOk=%d topBedM=%.3f topSurfM=%.3f topDepth=%.3f topHeightM=%.3f topCellar=%d midH=%.3f midOk=%d midUnderwater=%d midBedM=%.3f midSurfM=%.3f midDepth=%.3f midHeightM=%.3f midCellar=%d noRoofFieldsInSample\n",
-            which, (double)x, (double)y, (double)c.field->elevation(dir), (int)topOk, (double)(topOk ? top.bedM : NAN), (double)(topOk ? top.surfM : NAN), (double)topDepth, (double)(topOk ? top.heightM : NAN), (int)(topOk && top.cellar),
-            (double)midH, (int)midOk, (int)(midOk && mid.underwater), (double)(midOk ? mid.bedM : NAN), (double)(midOk ? mid.surfM : NAN), (double)midDepth, (double)(midOk ? mid.heightM : NAN), (int)(midOk && mid.cellar));
-        fflush(stderr); // diag only: the scenario is expected to fail, so the lines must survive the exit
-        int columns = 0, wet = 0, good = 0;
-        double fastest = 0.0, wsum = 0.0, outSum = 0.0;
-        for (float px = -8.0f; px <= 8.0f; px += 0.5f)
-            for (float py = -8.0f; py <= 8.0f; py += 0.5f) {
-                const float r = sqrtf(px * px + py * py);
-                if (r < 1.5f || r > 8.0f) continue;
-                ++columns;
-                const Vector3 d2 = Vector3Normalize(Vector3Add(S.spring, Vector3Add(Vector3Scale(t1, px), Vector3Scale(t2, py))));
-                const float a2 = c.field->radius + c.field->elevation(d2) + 4.0f;
-                s0spot::Sample t2s, m2;
-                if (!s0world::Query(*c.body, Vector3Scale(d2, a2), t2s)) continue;
-                const float dpt = t2s.surfM - t2s.bedM;
-                if (!(dpt > 0.02f)) continue;
-                ++wet;
-                if (!s0world::Query(*c.body, Vector3Scale(d2, a2 - t2s.heightM + t2s.bedM + 0.5f * dpt), m2) || !m2.underwater) continue;
-                ++good;
-                const Vector3 away = Vector3Normalize(Vector3Add(Vector3Scale(t1, px), Vector3Scale(t2, py)));
-                outSum += dpt * (double)Vector3DotProduct(m2.velocity, away);
-                fastest = std::max(fastest, (double)Vector3Length(m2.velocity));
-                wsum += dpt;
-            }
-        fprintf(stderr, "springdiag pass columns=%d wet=%d good=%d fastest=%.6f mean=%.6f\n", columns, wet, good, fastest, wsum > 0.0 ? outSum / wsum : 0.0);
-        fflush(stderr);
-        return { 0.0, 0.0, -1 };
-    };
+    int bad = 0; float deepestBad = 0.0f;
     for (float x = -8.0f; x <= 8.0f; x += 0.5f)
         for (float y = -8.0f; y <= 8.0f; y += 0.5f) {
             const float r = sqrtf(x * x + y * y);
@@ -99,18 +67,30 @@ Current CurrentRound(const ScenarioCtx& c) {
             const Vector3 dir = Vector3Normalize(Vector3Add(S.spring, Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y))));
             const float alt = c.field->radius + c.field->elevation(dir) + 4.0f;
             s0spot::Sample top, mid;
-            if (!s0world::Query(*c.body, Vector3Scale(dir, alt), top)) return giveUp(x, y, "top", false, top, NAN, false, mid);
+            if (!s0world::Query(*c.body, Vector3Scale(dir, alt), top)) continue;
             const float depth = top.surfM - top.bedM;
             if (!(depth > 0.02f)) continue; // dry: surfM is NaN
             const float midH = alt - top.heightM + top.bedM + 0.5f * depth;
             const bool midOk = s0world::Query(*c.body, Vector3Scale(dir, midH), mid);
-            if (!midOk || !mid.underwater) return giveUp(x, y, "mid", true, top, midH, midOk, mid);
+            if (!midOk || !mid.underwater) { // diag only: report every such column, not just the first
+                fprintf(stderr, "springdiag2 x=%.2f y=%.2f topDepth=%.3f topBedM=%.3f topSurfM=%.3f topHeightM=%.3f topCellar=%d midH=%.3f midOk=%d midUnderwater=%d midBedM=%.3f midSurfM=%.3f midHeightM=%.3f midCellar=%d\n",
+                    (double)x, (double)y, (double)depth, (double)top.bedM, (double)top.surfM, (double)top.heightM, (int)top.cellar,
+                    (double)midH, (int)midOk, (int)(midOk && mid.underwater), (double)(midOk ? mid.bedM : NAN), (double)(midOk ? mid.surfM : NAN), (double)(midOk ? mid.heightM : NAN), (int)(midOk && mid.cellar));
+                fflush(stderr);
+                ++bad; deepestBad = std::max(deepestBad, depth);
+                continue;
+            }
             const Vector3 away = Vector3Normalize(Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y)));
             w.out += depth * (double)Vector3DotProduct(mid.velocity, away);
             w.fastest = std::max(w.fastest, (double)Vector3Length(mid.velocity));
             weight += depth;
             ++w.wet;
         }
+    if (bad > 0) { // diag only: the scenario is expected to fail, so the lines must survive the exit
+        fprintf(stderr, "springdiag2 summary bad=%d deepestBad=%.3f\n", bad, (double)deepestBad);
+        fflush(stderr);
+        return { 0.0, 0.0, -1 };
+    }
     if (weight > 0.0) w.out /= weight;
     return w;
 }
