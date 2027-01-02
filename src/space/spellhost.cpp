@@ -939,6 +939,28 @@ TEST(SpellHostNet, AnyReadyIdenticalCopyCastsAndStampsThatOne) {
     EXPECT_EQ(ItemData::GetInt(rig.inv.grid()[0].data, "t", 0), 1000);
 }
 
+TEST(SpellHostNet, AnExpiredStampCountsAsReady) {
+    HostRig rig;
+    auto stamped = [](int t) { return ItemData::SetInt(ItemData::SetInt("", "t", t), "p", (int)StampEpoch()); };
+    rig.inv.grid()[0] = InvSlot{ "wand", 100, 0.0f, stamped(1000) };
+    rig.inv.grid()[1] = InvSlot{ "wand", 100, 0.0f, stamped(50) };
+    EXPECT_EQ(SpellHost_RequestBook(nullptr, 100, 7, 0, 0, 0).reason, DeckReason::None);
+}
+
+TEST(SpellHost, InterruptRetryShowsOnTheHeldCopy) {
+    HostRig rig;
+    rig.inv.grid()[Inventory::kGrid] = InvSlot{ "wand", 100 };
+    rig.heldCell = Inventory::kGrid;
+    ASSERT_EQ(Req(100).reason, DeckReason::None);
+    ++rig.sv.staggers;
+    std::vector<SpellCastEvent> out;
+    Clock clock(100); clock.To(101, &out);
+    ASSERT_EQ(out.size(), 1u);
+    ASSERT_EQ(out[0].outcome, SpellCastOutcome::Interrupted);
+    EXPECT_EQ(Req(102).reason, DeckReason::Busy);
+    EXPECT_GT(SpellHost_WaitMs(7, 102), 0);
+}
+
 TEST(SpellHostNet, TheCopyLeavingTheInventoryCancelsAtTheFireTick) {
     HostRig rig;
     const uint32_t b = FocusBooks_New();
