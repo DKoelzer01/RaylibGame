@@ -939,7 +939,7 @@ TEST(S0Terrain, RingColumnsBesideADigReadTheTrueTop) {
         const PlanetField f(seed, 16000.0f, false);
         const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
         auto rockAt = [&](Vector3 d, float elev, float h) {
-            return f.densityNoCaves(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, elev, nullptr) >= ISO_LEVEL;
+            return f.densityOnMesh(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, false) >= ISO_LEVEL;
         };
         std::vector<std::pair<int, int>> spots;
         for (int j = 0; j < 1500 && spots.size() < 200; ++j)
@@ -971,7 +971,7 @@ TEST(S0Terrain, RingColumnsBesideADigReadTheTrueTop) {
                     ++capped;
                     float trueTop = re + 3.0f;
                     auto solidAt = [&](float alt) {
-                        return f.densityNoCaves(Vector3Scale(rd, f.radius + alt), f.radius + alt, re, nullptr) >= ISO_LEVEL;
+                        return f.densityOnMesh(Vector3Scale(rd, f.radius + alt), f.radius + alt, false) >= ISO_LEVEL;
                     };
                     while (trueTop < re + 48.0f && solidAt(trueTop + 0.25f)) trueTop += 0.25f;
                     const float readTop = t.floorM + (float)((double)t.naturalUm[(size_t)dj * 4 + di] * 1e-6);
