@@ -132,7 +132,7 @@ if [ "$HALF_MODE" -eq 1 ]; then
   echo "sanitizer: tests end $(stamp)"
   echo "sanitizer run: game_tests_san exit $rc (log: $TEST_LOG)"
   done_count=$(awk '/^\[       OK \]|^\[  FAILED  \]|^\[  SKIPPED \]/ && $4 ~ /^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/ && $4 !~ /DISABLED_/ && !seen[$4]++ { count++ } END { print count + 0 }' "$TEST_LOG" || true)
-  if [ "$rc" -eq 124 ] || { [ "$rc" -eq 0 ] && ! grep -q '^\[==========\] .* ran' "$TEST_LOG"; }; then
+  if [ "$rc" -eq 124 ] || { [ "$rc" -eq 0 ] && { [ "$test_count" -eq 0 ] || [ "$done_count" -lt "$test_count" ] || ! grep -q '^\[==========\] .* ran' "$TEST_LOG"; }; }; then
     # Timed out (or cut off before the summary): the part did not finish, so
     # there is no verdict on the tests that did not run.
     echo "sanitizer: NO VERDICT half $SAN_HALF part $SAN_PART: ran $done_count of $test_count, $((test_count - done_count)) did not run"

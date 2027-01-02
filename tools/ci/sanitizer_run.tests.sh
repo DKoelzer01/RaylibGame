@@ -25,10 +25,14 @@ for arg in "$@"; do
 #!/bin/bash
 for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
-  if [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
+  if [ "${SAN_EMPTY:-}" = "1" ]; then printf 'FakeSuite.\n'
+  elif [ "${SAN_PARTIAL:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  Two\n  Three\n'
+  elif [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
   exit 0
   ;;
 esac
+if [ "${SAN_EMPTY:-}" = "1" ]; then printf '[==========] 0 tests ran.\n'; exit 0; fi
+if [ "${SAN_PARTIAL:-}" = "1" ]; then printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n[==========] 2 tests ran.\n'; exit 0; fi
 echo "TOTAL=$GTEST_TOTAL_SHARDS INDEX=$GTEST_SHARD_INDEX args:$*" >> "$FAKE_LOG"
 if [ "${SAN_SLOW:-}" = "1" ]; then sleep 5; fi
 if [ "${SAN_ABORT:-}" = "1" ]; then echo "==ERROR: AddressSanitizer: heap-buffer-overflow"; exit 1; fi
@@ -113,10 +117,14 @@ make_fake_binary() {
 #!/bin/bash
 for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
-  if [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
+  if [ "${SAN_EMPTY:-}" = "1" ]; then printf 'FakeSuite.\n'
+  elif [ "${SAN_PARTIAL:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  Two\n  Three\n'
+  elif [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
   exit 0
   ;;
 esac
+if [ "${SAN_EMPTY:-}" = "1" ]; then printf '[==========] 0 tests ran.\n'; exit 0; fi
+if [ "${SAN_PARTIAL:-}" = "1" ]; then printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n[==========] 2 tests ran.\n'; exit 0; fi
 echo "TOTAL=$GTEST_TOTAL_SHARDS INDEX=$GTEST_SHARD_INDEX args:$*" >> "$FAKE_LOG"
 if [ "${SAN_SLOW:-}" = "1" ]; then sleep 5; fi
 if [ "${SAN_ABORT:-}" = "1" ]; then echo "==ERROR: AddressSanitizer: heap-buffer-overflow"; exit 1; fi
@@ -172,6 +180,17 @@ check "half dup-fail: FAIL 1 of 1" 'grep -q "sanitizer: FAIL half 0 part 0: 1 of
 run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=9 SAN_SKIP=1"
 check "half skip: exit 0" '[ "$case_rc" -eq 0 ]'
 check "half skip: done 1 of 1" 'grep -q "sanitizer: done 1 of 1 (half 0 part 0)" "$case_dir/stdout.log"'
+
+# Half mode exit 0 but only 1 of 2 done (partial fake): NO VERDICT, non-zero.
+run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=1 SAN_PARTIAL=1"
+check "half partial: non-zero exit" '[ "$case_rc" -ne 0 ]'
+check "half partial: NO VERDICT ran 1 of 2" 'grep -q "sanitizer: NO VERDICT half 0 part 0: ran 1 of 2, 1 did not run" "$case_dir/stdout.log"'
+check "half partial: no done line" '! grep -q "sanitizer: done 1 of 2" "$case_dir/stdout.log"'
+
+# Half mode empty list (0 of 0): NO VERDICT, non-zero.
+run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=1 SAN_EMPTY=1"
+check "half empty: non-zero exit" '[ "$case_rc" -ne 0 ]'
+check "half empty: NO VERDICT ran 0 of 0" 'grep -q "sanitizer: NO VERDICT half 0 part 0: ran 0 of 0, 0 did not run" "$case_dir/stdout.log"'
 
 # Half mode DISABLED_ listed but never counted.
 run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=1 SAN_DISABLED=1"
