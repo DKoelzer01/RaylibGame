@@ -73,7 +73,7 @@ void DumpDrops(ScenarioCtx& c) {
     if (dumped) return;
     dumped = true;
     const s0world::World* w = s0world::Active();
-    if (!w || !w->view().now) return;
+    if (!w || !w->view().now) { c.check("trickle dump: snapshot available", false); return; }
     const s0snap::Snapshot& s = *w->view().now;
     const s0sites::Site* site = w->site();
     const double fedM3 = site ? (double)site->totalUm() * 1e-6 : -1.0; // 1e6 um = 1 m^3; -1: site() null, sim busy
@@ -87,22 +87,30 @@ void DumpDrops(ScenarioCtx& c) {
     for (const s0snap::Drop& d : s.drop) maxQ = std::max(maxQ, d.q);
     for (const s0snap::Drop& d : s.trickle) maxQ = std::max(maxQ, d.q);
     c.note(TextFormat("trickle-dump: tick %lld, fed %.3f m^3, sources %d, wet on ledge %d, max q %.5f m^2/s, %zu drops, %zu trickle", (long long)s.tick, fedM3, s0world::SourceCount(), wet, maxQ, s.drop.size(), s.trickle.size()));
+    c.check("trickle dump: trickle entries present", !s.trickle.empty());
+    c.check("trickle dump: a trickle sheet is drawn", Waterfalls_WindowSheets() > 0);
     for (const s0snap::Drop& d : s.drop)
         c.note(TextFormat("trickle-dump drop i=%d j=%d face=%d q=%.5f m^2/s", d.i, d.j, d.face, d.q));
     for (const s0snap::Drop& d : s.trickle)
         c.note(TextFormat("trickle-dump trickle i=%d j=%d face=%d q=%.5f m^2/s", d.i, d.j, d.face, d.q));
 }
 
-// Carve the drawn terrain itself (the ColumnSource only replaces the water's ground): a box over the whole wet
-// channel, x in [0, kFallX + 10], y in [-3, 3], 5 m deep, so the sheet falls on a real rock face with a
-// foot at its bottom and no feed lies on uncarved ground.
+// Carve the drawn terrain itself (the ColumnSource only replaces the water's ground): two boxes over the wet
+// channel, y in [-3, 3]: a shallow one for x in [0, kFallX), floor 2 m under local ground, and one for
+// x in [kFallX, kFallX + 10], floor 6 m under local ground. One flat-floored box erased the 4 m step in
+// both the drawing and the setColumns water ground; the 4 m gap between the floors keeps it, with a
+// foot at the bottom of the drop face.
 void CarveLedge(ScenarioCtx& c) {
-    TerrainEdit e{};
-    e.center = OnGround(c, 25.0f, 0.0f, -1.5f);
-    e.carve = true; e.box = true; e.half = { 25.0f, 3.0f, 2.5f };
-    e.ax = S.anchor.east; e.ay = S.anchor.north; e.az = S.anchor.up;
-    e.radius = Vector3Length(e.half);
-    ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
+    TerrainEdit es[2]{};
+    es[0].center = OnGround(c, 20.0f, 0.0f, -1.0f);
+    es[0].carve = true; es[0].box = true; es[0].half = { 20.0f, 3.0f, 1.0f };
+    es[1].center = OnGround(c, 45.0f, 0.0f, -3.0f);
+    es[1].carve = true; es[1].box = true; es[1].half = { 5.0f, 3.0f, 3.0f };
+    for (TerrainEdit& e : es) {
+        e.ax = S.anchor.east; e.ay = S.anchor.north; e.az = S.anchor.up;
+        e.radius = Vector3Length(e.half);
+    }
+    ApplyTerrainEdits(*c.body, es, 2, EditCause::Test);
 }
 
 void AtStart(ScenarioCtx& c) {
