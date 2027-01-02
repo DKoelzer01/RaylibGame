@@ -760,3 +760,27 @@ Section 15's rule in the bake's own prototype, behind `Set::tops` (site runs: `R
 No tuning and no second round; a miss is reported as a miss.
 
 **What I expect [I]:** 0 floating pieces in the bend, gorge and chute stay 0. The wear's counts are the same. The edges look the same. The third line is the one at risk: where the override is now held back, figures read off the surface (flecks, step sides, overhang depths) may move by more than 1 %.
+
+### The cure, read: 0 floating samples; the edges and the other counts are MISSED
+Run once at faa058f8e, 21 parts, all ended without an error, none rerun, nothing tuned. Unit tests `Rock3d*` (without the site): 28 passed, 3 skipped.
+
+| Line | Result |
+|---|---|
+| Floating pieces 0 | **met**: gorge 0, bend 0 (8), chute 0 |
+| Bed edges as sharp as at 21fc229dd | **MISSED** in the bend: under its small ledges (from 50 m) the straight underside is now toothed and ragged. Gorge and chute look the same |
+| Other counts within 1 % | **MISSED** (below) |
+
+- **Bend, step in the ground at the edge:** sides over 31 of 721 to 86 of 916, 95 % 0.25 to 0.47 m, most 0.40 to 0.93 m. Upright any-rock face, right bank: 2 m or more on 1 m to 3 m.
+- **Gorge:** sides over 18 of 910 to 20 of 924; the overhang at metres 51 to 107 from 757 to 694 columns (33 to 32 m long), at 88 to 119 from 20 to 18 m, at 0 to 22 from 19 to 18 m (all three roofs still count); right bank upright faces on 23 to 28 m.
+- **Chute:** small changes (flecks 16.8 to 16.3 per 10 m).
+- Wear counts identical at all three; bytes the same over threads and tilings.
+- **Underside off the bed's boundary** (stored bricks, middle; 95 %): gorge 0.019; 0.111 to 0.019; 0.146 m. Bend 0.021; 0.107 to 0.017; 0.051 m, over 188 places instead of 404, so the two bend figures do not compare.
+- The tangle at the bend's metres 43 to 50 is gone by eye.
+- [I] The teeth are samples the override no longer turns: a thin rest of the soft cell keeps them from going to air, or a hard cell under half keeps them from coming back. Which of the two was not looked for.
+- **My expectation was wrong on the edges** ("the same"); right on the floating pieces, the wear and the third line.
+- The switch stays off. The new rule acts only with `Set::tops`, so off is unchanged by construction (not re-measured by hash).
+
+### The gorge's jump at metre 58 and the lip (board 18378 point 3; reading of stored bricks and pictures, no run) [I]
+- **The 2.4 m jump: a border between two courses, not the override and not a block border.** Shale lies under sandstone along the whole stretch, one sequence (56), no province. The boundary falls about 0.11 m per metre downstream (3.72 m over the water at metre 56, 3.06 at 62). The shale's notch goes 4 to 6 m back, the sandstone over it 1 to 2 m. The line compares the same height 1 m apart, so where the boundary passes a sample height the depth changes by 2 to 3 m. Read offline at metre 58, 3.6 m over the water: 3.9 to 1.6 m (2.3; the run logged 2.4). The same step of 2.0 m is in the second run's bricks, just at the line's limit.
+- **The lip's thin steps:** in the first run's picture too, which has no override. [I] The half-metre layers on the dipping boundary: one step every 4.5 m or so, which fits the picture.
+- **The knobs:** not in the first run's picture, in the second run's and the cure's, and most stay with the new rule. **Mechanism not named:** the override's remaining cases or the steep test's ramp (both came with the second round); nothing read separates them.
