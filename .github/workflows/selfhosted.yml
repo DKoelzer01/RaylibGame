@@ -143,6 +143,7 @@ jobs:
       fifth: ${{ steps.plan.outputs.fifth }}
       fifth_fallback: ${{ steps.plan.outputs.fifth_fallback }}
       batch_affected: ${{ steps.plan.outputs.batch_affected }}
+      run_date: ${{ steps.plan.outputs.run_date }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1466,7 +1467,7 @@ jobs:
           if-no-files-found: error
 
   sanitizer:
-    name: Nightly sanitizer (game_tests_san, #3589) part ${{ matrix.shard }}/9
+    name: Nightly sanitizer (game_tests_san, #3589) part ${{ matrix.shard }}/8
     needs: [plan, sanitizer-build]
     if: ${{ github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.sha != '' && needs.sanitizer-build.result == 'success' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
@@ -1475,7 +1476,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1491,21 +1492,18 @@ jobs:
       - name: Restore game_tests_san executable bit
         run: chmod +x build/ci-san/bin/game_tests_san
       - name: Pick sanitizer half
-        # Use the run's own creation date, not the wall clock at run time,
+        # Use the run's own plan date, not the wall clock at run time,
         # so a rerun of this run picks the same half.
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          created="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
-          half="$(bash tools/ci/sanitizer_split.sh --half-for-date "$(date -d "$created" +%F)")"
+          half="$(bash tools/ci/sanitizer_split.sh --half-for-date "${{ needs.plan.outputs.run_date }}")"
           echo "SAN_HALF=$half" >> "$GITHUB_ENV"
-          echo "sanitizer: half $half of 2 (run created $created)"
+          echo "sanitizer: half $half of 2 (plan run_date ${{ needs.plan.outputs.run_date }})"
       - name: Run game_tests_san (ASan+UBSan)
         id: run
         run: bash tools/ci/sanitizer_run.sh --run-only
         env:
           SAN_PART: ${{ matrix.shard }}
-          SAN_PARTS: '9'
+          SAN_PARTS: '8'
       - name: Sanitizer run cancelled: no verdict
         if: ${{ always() && steps.run.outcome == 'cancelled' }}
         run: echo "sanitizer: NO VERDICT half ${{ env.SAN_HALF }} part ${{ matrix.shard }}: run step cancelled (job timeout/cancel)"

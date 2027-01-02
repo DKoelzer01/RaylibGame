@@ -1,7 +1,7 @@
 #!/bin/bash
 # (#1871) What a self-hosted run does: its tier, and for a PR's run the scenarios its changes need. Writes to $GITHUB_OUTPUT
 # (or prints): tier=affected|batch|full, skip=true|false, scenarios=<--scenario list, "ALL", or "">, server=true|false,
-# regression=true|false, and says why in the job summary.
+# regression=true|false, run_date=<UTC date the plan job ran>, and says why in the job summary.
 #
 #   affected  a dispatch on a PR's branch (its runner evidence): the build, the unit tests, the GPU check when its paths
 #             changed (tools/ci/gpu_changes.sh), and only the scenarios tools/ci/scenario_map.txt maps its changes to
@@ -225,6 +225,7 @@ fi
     echo "fifth=$fifth"
     echo "fifth_fallback=${fifth_fallback:-false}"
     echo "batch_affected=$batch_affected"
+    echo "run_date=$(date -u +%F)"
 } >> "$out"
 line="CI tier: **$tier**$([ $skip = true ] && echo ' (skipped)') - $why. Scenarios: ${scenarios:-none}; server and join tests: $server; GPU check: $gpu; regression: $regression"
 if [ "$tier" = batch ]; then line="$line; fifth $((fifth + 1)) of 5 (${fifth_source:-UTC day % 5 fallback})"; fi
