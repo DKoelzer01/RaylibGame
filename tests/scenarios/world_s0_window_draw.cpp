@@ -233,9 +233,9 @@ double ContactBoxLum(Vector2 at, int r) {
     return n ? sum / (double)n : 0.0;
 }
 
-// The block from side s (1: +x, -1: -x), 6 m off and 3 m up, sun over the subject.
+// The block from side s (1: +x, -1: -x), 9 m off and 3.5 m up, sun over the subject.
 void ContactLook(ScenarioCtx& c, float s) {
-    const Vector3 eye = ContactPlot->toBody({ 0.5f + 6.0f * s, 3.0f, 0.5f });
+    const Vector3 eye = ContactPlot->toBody({ 0.5f + 9.0f * s, 3.5f, 0.5f });
     const Vector3 target = ContactPlot->toBody({ 0.5f, 0.0f, 0.5f });
     c.camera(eye, target, ContactPlot->up);
     DaySun(c, eye, target);
@@ -254,10 +254,31 @@ Vector2 ContactScreen(ScenarioCtx& c, Vector3 p) {
     return { (clip.x / clip.w * 0.5f + 0.5f) * (float)GetScreenWidth(), (1.0f - (clip.y / clip.w * 0.5f + 0.5f)) * (float)GetScreenHeight() };
 }
 
+// Dry ground at the point's height: not underwater, and at or just above any water surface.
+bool ContactDry(ScenarioCtx& c, Vector3 p) {
+    s0spot::Sample smp;
+    return s0world::Query(*c.body, p, smp) && !smp.underwater && (std::isnan(smp.surfM) || smp.heightM >= smp.surfM - 0.05f);
+}
+
 // How much darker the ground at the block's foot is than open ground 4 m to side s.
 double ContactDark(ScenarioCtx& c, float s, const char* name) {
-    const double base = ContactBoxLum(ContactScreen(c, ContactPlot->toBody({ 0.5f, 0.0f, 0.5f })), 8);
-    const double open = ContactBoxLum(ContactScreen(c, ContactPlot->toBody({ 0.5f + 4.0f * s, 0.0f, 0.5f })), 8);
+    const Vector3 baseP = ContactPlot->toBody({ 0.5f, 0.0f, 0.5f });
+    const Vector3 openP = ContactPlot->toBody({ 0.5f + 4.0f * s, 0.0f, 0.5f });
+    const Vector2 baseAt = ContactScreen(c, baseP), openAt = ContactScreen(c, openP);
+    const double base = ContactBoxLum(baseAt, 8);
+    const double open = ContactBoxLum(openAt, 8);
+    struct SampleRow { const char* label; Vector3 p; Vector2 at; double lum; };
+    const SampleRow rows[2] = { { "base", baseP, baseAt, base }, { "open", openP, openAt, open } };
+    for (const SampleRow& row : rows) {
+        const bool dry = ContactDry(c, row.p);
+        const bool inside = 9 <= row.at.x && row.at.x <= (float)GetScreenWidth() - 10.0f &&
+                            9 <= row.at.y && row.at.y <= (float)GetScreenHeight() - 10.0f;
+        c.note(TextFormat("%s %s world %.3f %.3f %.3f screen %.1f %.1f %s lum %.2f",
+                          name, row.label, row.p.x, row.p.y, row.p.z, row.at.x, row.at.y, dry ? "dry" : "wet", row.lum));
+        c.check(std::string(name) + " " + row.label + " sample inside the screen", inside,
+                TextFormat("screen %.1f %.1f", row.at.x, row.at.y));
+        c.check(std::string(name) + " " + row.label + " sample is dry", dry, "wet ground");
+    }
     const double darkening = open > 1.0 ? 1.0 - base / open : 0.0;
     c.metric(std::string(name) + " base", base);
     c.metric(std::string(name) + " open", open);
@@ -506,8 +527,24 @@ SCENARIO("world/s0-window-falls") {
         if (phase == 0) {
             const Vector3 t = Vector3Normalize(kFallToward);
             const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0.0f, 1.0f, 0.0f }, t));
-            const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(t, c.field->radius), Vector3Scale(east, 4.0f)));
-            const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.02f);
+            // First east offset whose ground, and 4 m either side of it, is all dry.
+            Vector3 ground{};
+            bool found = false;
+            for (float d : { 4.0f, -4.0f, 8.0f, -8.0f, 12.0f, -12.0f, 16.0f, -16.0f, 20.0f, -20.0f }) {
+                const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(t, c.field->radius), Vector3Scale(east, d)));
+                const Vector3 candidate = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.02f);
+                const Vector3 pe = Vector3Normalize(Vector3CrossProduct({ 0.0f, 1.0f, 0.0f }, Vector3Normalize(candidate)));
+                if (ContactDry(c, candidate) && ContactDry(c, Vector3Add(candidate, Vector3Scale(pe, 4.0f))) &&
+                    ContactDry(c, Vector3Add(candidate, Vector3Scale(pe, -4.0f)))) {
+                    ground = candidate;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                c.check("a dry spot beside the fall for the block", false, "no dry offset in +/-20 m");
+                return true;
+            }
             if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
             ContactPlot = c.body->plots->plotFor(ground, 0.0f, true);
             int placed = 0;
