@@ -6280,6 +6280,7 @@ TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
 TEST(HostMagic, FindShrineAndCircleStrainAreTheServers) {
     ASSERT_TRUE(Magic_Enabled());
     ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Tome_Load()); // aspects: Transmute_Points / Transmute_HandStrain read Aspects_Of
     ASSERT_TRUE(Transmute_Load());
     UnitTest::EnsureItemDB();
     static const auto field = std::make_shared<PlanetField>(7u, 47000.0f, false); // start-planet size: a small one has no ley node
