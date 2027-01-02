@@ -22,10 +22,12 @@
 #include <raylib.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <random>
 
 namespace {
 SpellEditResult Refuse(const char* why) { SpellEditResult r; r.error = why; return r; }
@@ -65,12 +67,23 @@ SpellEditResult SpellHost_ApplyEdit(Inventory& inv, const std::string& item, uin
 
     SpellEditResult r;
     if (book == 0) {
-        if (inv.count(item) < 1) return Refuse("you do not hold that focus");
+        int plainCell = -1;
+        for (int i = 0; i < (int)inv.grid().size(); ++i)
+            if (!inv.grid()[i].empty() && inv.grid()[i].id == item && Focus_BookId(inv.grid()[i].data) == 0) { plainCell = i; break; }
+        if (plainCell < 0) return Refuse("you do not hold that focus");
+        const std::string plainData = inv.grid()[plainCell].data;   // before removing: its wait keys ride onto the new instance
         const uint32_t fresh = FocusBooks_New();
         if (fresh == 0) return Refuse("the spell cannot be stored");   // the book table is full
         if (focus.id == "wand") FocusBooks_Set(fresh, 0, SpellGraph_Text(SpellGraph_Starter()));   // what the plain wand cast
+        std::string freshData = Focus_Record(fresh);
+        if (ItemData::Has(plainData, "t") && ItemData::Has(plainData, "p")) {
+            freshData = ItemData::SetInt(freshData, "t", ItemData::GetInt(plainData, "t", 0));
+            freshData = ItemData::SetInt(freshData, "p", ItemData::GetInt(plainData, "p", 0));
+        }
         const std::vector<InvSlot> before = inv.grid();
-        if (!inv.removeAmount(item, 1) || inv.addInstance(item, Focus_Record(fresh)) < 0) {
+        inv.takeInstance(plainCell);
+        const bool removed = inv.grid()[plainCell].empty();
+        if (!removed || inv.addInstance(item, freshData) < 0) {
             inv.grid() = before;       // no free cell for the inscribed copy: the plain one goes back to its own cell (#3586)
             FocusBooks_Remove(fresh);
             return Refuse("no room in your pack");
@@ -120,13 +133,15 @@ bool Resolve(uint64_t id, SpellCaster& c, std::string& item, std::string& data) 
         if (c.inventory)
             for (const InvSlot& cell : c.inventory->grid()) {
                 if (cell.id != item || cell.empty()) continue;
-                if (pick->second == 0 ? !cell.hasData() : Focus_BookId(cell.data) == pick->second) { found = &cell; break; }
+                if (pick->second == 0 ? Focus_BookId(cell.data) == 0 : Focus_BookId(cell.data) == pick->second) { found = &cell; break; }
             }
         if (found) data = found->data;   // (#3675) with its gear keys: the cast reads the affixes off it
         else { item.clear(); data.clear(); }
     }
     return true;
 }
+
+uint32_t StampEpoch();   // defined below: View uses it first
 
 bool View(uint64_t id, SpellCasterView& v) {
     v = SpellCasterView();
@@ -143,8 +158,38 @@ bool View(uint64_t id, SpellCasterView& v) {
     }
     v.staggers = c.survival ? c.survival->staggers : 0;
     v.magic = c.magic;
-    v.readyTick = ItemData::GetInt(data, "t", 0);
+    bool hasCell = false;
+    if (c.inventory) {
+        for (const InvSlot& cell : c.inventory->grid()) {
+            if (cell.empty() || cell.id != item || Focus_BookId(cell.data) != v.book) continue;
+            hasCell = true;
+            if (ItemData::Has(cell.data, "t") && (!ItemData::Has(cell.data, "p") || ItemData::GetInt(cell.data, "p", 0) == (int)StampEpoch()))
+                v.readyTick = ItemData::GetInt(cell.data, "t", 0);
+            else
+                v.readyTick = 0;   // epoch mismatch: a stamp from another process, ready
+            break;
+        }
+    }
+    if (!hasCell) {   // no matching cell: the deck's own wait still binds (a heldCell naming a grid cell is a fresh copy: ready)
+        const FocusDeck* deck = H().core ? H().core->Deck(id) : nullptr;
+        if (c.heldCell >= 0 && c.inventory && c.heldCell < (int)c.inventory->grid().size() && !c.inventory->grid()[c.heldCell].empty())
+            v.readyTick = 0;
+        else if (deck && deck->readyTick > 0) v.readyTick = deck->readyTick;
+    }
     return true;
+}
+
+// One non-zero epoch per process, drawn once: stamps from another process carry a different epoch and read as ready.
+uint32_t StampEpoch() {
+    static const uint32_t epoch = [] {
+        std::random_device rd;
+        const auto ns = (uint32_t)std::chrono::steady_clock::now().time_since_epoch().count();
+        std::mt19937 gen((unsigned)rd() ^ ns);
+        uint32_t v = 0;
+        while (v == 0) v = gen();
+        return v;
+    }();
+    return epoch;
 }
 
 // (#3695) Stamp the deck's readyTick on the held copy, so the wait travels with the copy.
@@ -163,7 +208,11 @@ void StampReadyTick(const SpellCaster& c, const std::string& item, const std::st
         for (int i = 0; i < Inventory::kGrid && idx < 0; ++i)
             if (!g[i].empty() && g[i].id == item && Focus_BookId(g[i].data) == Focus_BookId(data)) idx = i;
     }
-    if (idx >= 0) c.inventory->stampInstanceData(idx, ItemData::SetInt(g[idx].data, "t", (int)readyTick));
+    if (idx >= 0) {
+        std::string stamped = ItemData::SetInt(g[idx].data, "t", (int)readyTick);
+        stamped = ItemData::SetInt(stamped, "p", (int)StampEpoch());   // epoch-tagged: another process's stamp reads as ready
+        c.inventory->stampInstanceData(idx, stamped);
+    }
 }
 
 SpellCastCore& Core() {
@@ -282,14 +331,24 @@ int SpellHost_WaitMs(uint64_t caster, long long tick) {
     const FocusDeck* d = SpellHost_Deck(caster);
     if (!d) return 0;
     long long until;
-    if (d->winding) until = std::max(d->fireTick, d->readyTick);
+    if (d->winding) until = std::max(std::max(d->fireTick, d->readyTick), d->readyTick);
     else {
         SpellCaster c; std::string item, data;
-        if (Resolve(caster, c, item, data) && ItemData::Has(data, "t")) {
-            const long long stored = ItemData::GetInt(data, "t", 0);
-            if (Deck_DeadlineStale(tick, stored)) return 0;
-            until = stored;
-        } else until = d->readyTick;
+        bool hasCell = false;
+        long long cellUntil = 0;
+        if (Resolve(caster, c, item, data) && c.inventory) {
+            const uint32_t book = Focus_BookId(data);
+            for (const InvSlot& cell : c.inventory->grid()) {
+                if (cell.empty() || cell.id != item || Focus_BookId(cell.data) != book) continue;
+                hasCell = true;
+                if (ItemData::Has(cell.data, "t") && (!ItemData::Has(cell.data, "p") || ItemData::GetInt(cell.data, "p", 0) == (int)StampEpoch())) {
+                    const long long stored = ItemData::GetInt(cell.data, "t", 0);
+                    if (!Deck_DeadlineStale(tick, stored)) cellUntil = stored;
+                }
+                break;
+            }
+        }
+        until = hasCell ? cellUntil : d->readyTick;
     }
     return (int)(std::max(0LL, until - tick) * 1000 / 60);
 }
@@ -1455,6 +1514,84 @@ TEST(SpellHost, PlainWandStampIsJournaled) {
     EXPECT_EQ(rig.inv.instanceLog[0].id, "wand");
     EXPECT_EQ(rig.inv.instanceLog[0].data, "");
     EXPECT_EQ(rig.inv.instanceLog[0].newData, stamped);
+}
+
+TEST(SpellHost, PlainWandCastsAgainAfterItsWait) {
+    HostRig rig;
+    rig.inv.grid()[Inventory::kGrid] = InvSlot{ "wand", 100 };
+    rig.inv.grid()[Inventory::kGrid + 1] = InvSlot{ "wand", 100 };
+    rig.heldCell = Inventory::kGrid;
+    const auto a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100); clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    rig.inv.swapSlots(Inventory::kGrid, Inventory::kGrid + 1);
+    rig.heldCell = Inventory::kGrid;
+    EXPECT_EQ(Req(fire + 1).reason, DeckReason::None);
+    SpellHost_Drop(7);
+    rig.inv.swapSlots(Inventory::kGrid, Inventory::kGrid + 1);
+    rig.heldCell = Inventory::kGrid;
+    EXPECT_EQ(Req(fire + 1).reason, DeckReason::Busy);
+    EXPECT_GT(SpellHost_WaitMs(7, fire + 1), 0);
+    {
+        HostRig fresh;
+        fresh.inv.grid()[0] = InvSlot{ "wand", 100 };
+        fresh.heldCell = 0;
+        const auto b = SpellHost_RequestBook(nullptr, 100, 7, 0, 0, 0);
+        ASSERT_EQ(b.reason, DeckReason::None);
+        const long long f2 = 100 + Deck_Ticks(b.windupMs);
+        Clock clock2(100); clock2.To(f2, &out);
+        EXPECT_EQ(SpellHost_RequestBook(nullptr, f2 + 1, 7, 0, 0, 0).reason, DeckReason::Busy);
+    }
+}
+
+TEST(SpellHost, StampedPlainWandCanBeInscribed) {
+    Fresh();
+    Inventory inv;
+    std::string d = ItemData::SetInt("", "t", 999);
+    d = ItemData::SetInt(d, "p", 1);
+    inv.grid()[Inventory::kGrid] = InvSlot{ "wand", 100, 0.0f, d };
+    const SpellEditResult r = SpellHost_ApplyEdit(inv, "wand", 0, 1, kHeal, Spellcraft(), false, false);
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_TRUE(r.converted);
+    int cell = -1;
+    for (int i = 0; i < (int)inv.grid().size(); ++i)
+        if (!inv.grid()[i].empty() && inv.grid()[i].id == "wand" && Focus_BookId(inv.grid()[i].data) == r.book) { cell = i; break; }
+    ASSERT_GE(cell, 0);
+    EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "t", 0), 999);
+}
+
+TEST(SpellHost, ForeignProcessStampIsReady) {
+    HostRig rig;
+    rig.inv.grid()[Inventory::kGrid] = InvSlot{ "wand", 100 };
+    rig.heldCell = Inventory::kGrid;
+    const auto a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100); clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    rig.inv.grid()[Inventory::kGrid].data = ItemData::SetInt(rig.inv.grid()[Inventory::kGrid].data, "p", 12345);
+    EXPECT_EQ(SpellHost_WaitMs(7, fire + 1), 0);
+    EXPECT_EQ(Req(fire + 1).reason, DeckReason::None);
+}
+
+TEST(SpellHost, FreshWandShowsZeroWait) {
+    HostRig rig;
+    rig.inv.grid()[Inventory::kGrid] = InvSlot{ "wand", 100 };
+    rig.inv.grid()[Inventory::kGrid + 1] = InvSlot{ "wand", 100 };
+    rig.heldCell = Inventory::kGrid;
+    const auto a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100); clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    rig.inv.swapSlots(Inventory::kGrid, Inventory::kGrid + 1);
+    rig.heldCell = Inventory::kGrid;
+    EXPECT_EQ(SpellHost_WaitMs(7, fire + 1), 0);
 }
 
 TEST(SpellHost, EditOfForeignBookRefused) {
