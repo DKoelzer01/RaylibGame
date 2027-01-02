@@ -17,6 +17,8 @@
 #include <memory>
 #include <cstdio>
 #include <functional>
+#include <vector>
+#include <algorithm>
 
 // What generateWorld() builds: the star system from bodiesPath (see bodies.h), plus a seed.
 // seed == 0 means "pick a random seed"; lastSeed records what was actually used so an
@@ -220,6 +222,22 @@ size_t World_LastEditTouchedNodes();
 struct EditArrivalStats { double firstMs = -1.0, lastMs = -1.0; long firstFrame = -1, lastFrame = -1; size_t arrived = 0, members = 0; bool complete = false; };
 void World_WatchLastEdit();
 EditArrivalStats World_EditArrivalStats();
+// (#6170) Pure reducer over frame samples taken on scenario steps: counts frames in a window
+// and how many ran over 33 ms, so a probe can compare the edit's arrival window with the
+// equal-length window just before it. steady_clock ms; frameMs is since the previous sample.
+struct EditFrameSample { double atMs; double frameMs; };
+struct EditFrameWindow { size_t frames = 0, over33 = 0; double worstMs = 0.0, wallS = 0.0; };
+inline EditFrameWindow EditFramesWindow(const std::vector<EditFrameSample>& samples, double fromMs, double toMs) {
+    EditFrameWindow w;
+    w.wallS = (toMs - fromMs) / 1000.0; // wall seconds of the window itself, even when empty
+    for (const EditFrameSample& s : samples) {
+        if (s.atMs < fromMs || s.atMs >= toMs) continue; // [fromMs, toMs)
+        ++w.frames;
+        if (s.frameMs > 33.0) ++w.over33; // strictly over 33 ms; exactly 33 does not count
+        w.worstMs = std::max(w.worstMs, s.frameMs);
+    }
+    return w;
+}
 // (#6170 step 1) Edit batches: record-only bookkeeping of which nodes a rebuild request belongs to.
 struct EditBatchInfo { uint64_t id = 0; long frame = 0; std::vector<NodeKey> members; };
 void World_AdvanceEditFrame();

@@ -5485,6 +5485,16 @@ TEST(LoadNear, NearReadyWithinCountsOnlyBoxCentresInRadius) {
     EXPECT_EQ(ready, 0); EXPECT_EQ(total, 0);
 }
 
+TEST(EditFrames, WindowCountsWorstAndOver33) {
+    const std::vector<EditFrameSample> samples = { {0, 10}, {100, 40}, {200, 33}, {300, 34}, {400, 5} };
+    const EditFrameWindow a = EditFramesWindow(samples, 0.0, 400.0);
+    EXPECT_EQ(a.frames, 4u); EXPECT_EQ(a.worstMs, 40.0); EXPECT_EQ(a.over33, 2u); EXPECT_EQ(a.wallS, 0.4);
+    const EditFrameWindow b = EditFramesWindow(samples, 100.0, 300.0);
+    EXPECT_EQ(b.frames, 2u); EXPECT_EQ(b.worstMs, 40.0); EXPECT_EQ(b.over33, 1u); EXPECT_EQ(b.wallS, 0.2);
+    const EditFrameWindow e = EditFramesWindow(samples, 1000.0, 2000.0);
+    EXPECT_EQ(e.frames, 0u); EXPECT_EQ(e.worstMs, 0.0); EXPECT_EQ(e.over33, 0u); EXPECT_EQ(e.wallS, 1.0);
+}
+
 TEST(LoadNear, PredicateNeedsFreshZeroUncoveredAndAllNearReady) {
     EXPECT_FALSE(LoadNearReady(1, 1, 0, false));
     EXPECT_FALSE(LoadNearReady(1, 1, 1, true));

@@ -31,7 +31,18 @@ struct State {
     bool busy = false, gapIdle = false;
     bool skyOn = false, haveSkyRef = false; // RAYLIBGAME_SKY_COUNT=1: count sky-coloured pixels after the gap
     int skyR = 0, skyG = 0, skyB = 0, skyFrames = 0;
+    std::vector<EditFrameSample> samples; // (#6170) one per step invocation from cue onward
+    bool haveSample = false; double lastSampleMs = 0.0;
+    bool haveGapEdit = false; double gapEditMs = 0.0; // steady_clock ms when the big gap was applied
 };
+
+// (#6170) Record one frame sample on every invocation from cue onward: steady_clock ms
+// and the delta since the previous sample (0 for the first sample).
+void Sample(State& st) {
+    const double now = World_ArrivalNowMs();
+    st.samples.push_back(EditFrameSample{ now, st.haveSample ? now - st.lastSampleMs : 0.0 });
+    st.lastSampleMs = now; st.haveSample = true;
+}
 
 float GroundM(const State& st, float x, float y) {
     const int i = std::clamp((int)std::floor(x) + kHalf, 0, s0terrain::kNx - 1);
@@ -159,6 +170,7 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
         return true;
     });
     s.step("strokes", 600.0, [st](ScenarioCtx& c) {
+        Sample(*st);
         Hold(c, *st);
         const int f = st->frame++;
         if (st->busy && WorldIdle()) {
@@ -175,6 +187,7 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
         return f >= 510;
     });
     s.step("open a big gap", 10.0, [st](ScenarioCtx& c) {
+        Sample(*st);
         Hold(c, *st);
         const float R = c.field->radius;
         std::vector<TerrainEdit> gap;
@@ -188,12 +201,15 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
                     gap.push_back(e);
                 }
         ApplyTerrainEdits(*c.body, gap.data(), gap.size());
+        st->gapEditMs = World_ArrivalNowMs(); st->haveGapEdit = true; // (#6170) window start for the after line
+        World_WatchLastEdit(); // (#6170) arrival watch on the gap's requested nodes
         char t[64];
         snprintf(t, sizeof t, "big gap at clip frame %d", st->frame);
         c.note(t);
         return true;
     });
     s.step("sky count after the gap", 120.0, [st](ScenarioCtx& c) {
+        Sample(*st);
         Hold(c, *st);
         if (!st->skyOn || !st->haveSkyRef || st->skyFrames >= 60) return true;
         Image shot = LoadImageFromScreen();
@@ -211,6 +227,7 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
         return st->skyFrames >= 60;
     });
     s.step("after the gap", 60.0, [st](ScenarioCtx& c) {
+        Sample(*st);
         Hold(c, *st);
         const int f = ++st->frame;
         if (!st->gapIdle && WorldIdle()) {
@@ -220,6 +237,29 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
             st->gapIdle = true;
         }
         return f >= 600 && (st->gapIdle || f >= 1200); // 1200: give up, the world never went idle
+    });
+    s.step("edit-frames probe", 45.0, [st](ScenarioCtx& c) {
+        Sample(*st); // no screen reads in this step
+        Hold(c, *st);
+        if (!st->haveGapEdit) return true;
+        const EditArrivalStats a = World_EditArrivalStats();
+        const double now = World_ArrivalNowMs();
+        if (!a.complete && now - st->gapEditMs < 40000.0) return false; // 40 s timeout for arrival
+        const double endMs = a.complete ? a.lastMs + 1000.0 : now; // last arrival + 1000 ms, or now on timeout
+        const EditFrameWindow after = EditFramesWindow(st->samples, st->gapEditMs, endMs);
+        char t[192];
+        if (a.complete) {
+            snprintf(t, sizeof t, "edit-frames: window=after frames=%zu worst=%.1f over33=%zu wall_s=%.3f", after.frames, after.worstMs, after.over33, after.wallS);
+            c.note(t);
+            const double len = endMs - st->gapEditMs; // equal-length window ending at the edit
+            const EditFrameWindow before = EditFramesWindow(st->samples, st->gapEditMs - len, st->gapEditMs);
+            snprintf(t, sizeof t, "edit-frames: window=before frames=%zu worst=%.1f over33=%zu wall_s=%.3f", before.frames, before.worstMs, before.over33, before.wallS);
+            c.note(t);
+        } else {
+            snprintf(t, sizeof t, "edit-frames: window=after frames=%zu worst=%.1f over33=%zu wall_s=%.3f timeout=1", after.frames, after.worstMs, after.over33, after.wallS);
+            c.note(t); // no before line: the after window is [edit, now), not arrival-bounded
+        }
+        return true;
     });
     s.step("the end", 30.0, [](ScenarioCtx&) {
         gScenarioCamera = false;
