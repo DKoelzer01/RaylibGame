@@ -19,7 +19,8 @@ bool NoHardwareRenderer() {
     std::string r = GL_Caps().renderer;
     for (char& ch : r) ch = (char)std::tolower((unsigned char)ch);
     return r.empty() || r.find("llvmpipe") != std::string::npos || r.find("softpipe") != std::string::npos ||
-           r.find("swiftshader") != std::string::npos || r.find("software rasterizer") != std::string::npos;
+           r.find("swiftshader") != std::string::npos || r.find("software rasterizer") != std::string::npos ||
+           r.find("null gl") != std::string::npos; // headless null GL backend: no GPU behind it
 }
 constexpr uint64_t Bit(Act a) { return 1ull << (int)a; }
 
