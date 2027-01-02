@@ -33,6 +33,8 @@ struct State {
     int stepSeen = -1;
     double stepFrom = 0.0;
     double waitFrom = 0.0, nextPrint = 0.0;
+    double lastPlace = -1e9;
+    bool placed = false;
 } S;
 
 // One probe at a body-local direction and probe height (m over the radius): dry when unanswered or
@@ -69,11 +71,22 @@ int CountAnswered(ScenarioCtx& c) {
     return n;
 }
 
-// Fly mode drives the player from the camera, so re-place it at the station on every poll: the
-// 384-column window then stays centred on the 41 probes instead of drifting off the station.
+// Place once and leave the player there: re-placing on every poll kept the S0 world from
+// becoming active (job 3083), and fly mode drove it off the station (job 3068). Re-place only
+// when it has drifted more than 20 m, at most once per 60 s sim.
 void HoldPlayer(ScenarioCtx& c) {
-    player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(S.dir, c.field->radius + S.levels[S.idx] + 3.0f)));
-    player.flyMode = true;
+    const Vector3 station = Vector3Scale(S.dir, c.field->radius + S.levels[S.idx] + 3.0f);
+    if (!S.placed) {
+        player.placeAt(c.world, *c.body, c.body->toWorld(station));
+        S.placed = true;
+        S.lastPlace = c.t;
+        return;
+    }
+    const float dist = Vector3Distance(c.body->toLocalOf(player.position, c.world.renderOrigin), station);
+    if (dist > 20.0f && c.t - S.lastPlace >= 60.0) {
+        player.placeAt(c.world, *c.body, c.body->toWorld(station));
+        S.lastPlace = c.t;
+    }
 }
 
 void PrintDiag(ScenarioCtx& c, const char* label) {
@@ -186,7 +199,8 @@ SCENARIO("water/s0-river-rise-2875") {
         printf("station index %d station %d m lat %.4f lon %.4f\n", best, best * 5, lat, lon);
         terrainTool.creative = true;
         player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(S.dir, c.field->radius + S.levels[best] + 3.0f)));
-        player.flyMode = true;
+        S.placed = true;
+        S.lastPlace = c.t;
         return true;
     });
     s.step("read start", 300.0, [](ScenarioCtx& c) { return WaitForReading(c, "start"); });
