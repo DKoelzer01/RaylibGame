@@ -798,6 +798,20 @@ A floating piece of more than 3 samples that stays, or is not one the rule can t
 
 **What I expect [I]:** bend 8 samples differ and floating 0; gorge and chute none differ. Time under 1 % more; on this shared machine the noise between two runs of the same build may be larger than the line.
 
+### The floating samples, second rule, read: 0 floating; one sample more than asked, and the time line MISSED
+Run once at b10b0dd81, three sites, nothing tuned. Afterwards the rule was only moved into its own function to be tested on made samples (f4f6ecebd): the bend's bytes are the same (56c782a033934770), unit tests `Rock3d*` without the site 29 passed, 3 skipped. No made world of the tests fires the rule (24 tried), so its unit test works on made samples.
+
+| Line | Result |
+|---|---|
+| 1 Floating pieces 0 | **met**: gorge 0 (0), bend 0 (8, each one sample), chute 0 (0) |
+| 2 Every other sample bit for bit | switch off = 21fc229dd's bricks at all three; gorge and chute on = off. Bend: 9 samples differ, all rock to air, **one of them in no floating piece: MISSED by that one** |
+| 3 Build time within 2 % | **MISSED** in gorge and bend: processor median +4.0 % (gorge), +6.9 % (bend), -3.5 % (chute) |
+| 4 Two tiles | **met**: same bytes over threads and tilings at all three; in the bend a tile border of the 48 m tiling runs one sample from a changed one |
+
+- [I] The one sample more was joined to the ground in the off state only by a chain longer than 3 steps, so the rule as worded takes it. Which of the 9 it is was not looked for. Nothing was widened.
+- **Time:** 10 rounds each, in turns on one thread, on a shared machine (load 33 to 104). Rounds of one arm spread by far more than 2 % (gorge without: 14.1 to 18.0 s per km); the least rounds read -3.0, -1.4, -0.8 %. So the line is missed as written, and the machine cannot tell 2 % from noise. Gorge has no changed sample and reads +4.0 %.
+- The switch (`Set::hang`, under `Set::tops`) stays off by default.
+
 ### The gorge's jump at metre 58 and the lip (board 18378 point 3; reading of stored bricks and pictures, no run) [I]
 - **The 2.4 m jump: a border between two courses, not the override and not a block border.** Shale lies under sandstone along the whole stretch, one sequence (56), no province. The boundary falls about 0.11 m per metre downstream (3.72 m over the water at metre 56, 3.06 at 62). The shale's notch goes 4 to 6 m back, the sandstone over it 1 to 2 m. The line compares the same height 1 m apart, so where the boundary passes a sample height the depth changes by 2 to 3 m. Read offline at metre 58, 3.6 m over the water: 3.9 to 1.6 m (2.3; the run logged 2.4). The same step of 2.0 m is in the second run's bricks, just at the line's limit.
 - **The lip's thin steps:** in the first run's picture too, which has no override. [I] The half-metre layers on the dipping boundary: one step every 4.5 m or so, which fits the picture.
