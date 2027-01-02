@@ -392,4 +392,114 @@ TEST(DigShape, SeamAimPointsGiveExpectedFaceAndBoxContains) {
     }
 }
 
+TEST(DigShape, NeighbourOverlapLimitsBothRadiiAndDepths) {
+    auto dotV = [](const DVec3& d, const Vector3& v) {
+        return d.x * (double)v.x + d.y * (double)v.y + d.z * (double)v.z;
+    };
+    // Fraction of a 21x21 grid over box1 that also lies in box2.
+    auto fraction = [](const digshape::Box& box1, const digshape::Box& box2) {
+        int inside = 0;
+        for (int su = 0; su < 21; ++su) {
+            for (int sv = 0; sv < 21; ++sv) {
+                const double u = -box1.halfU + 2.0 * box1.halfU * su / 20.0;
+                const double v = -box1.halfV + 2.0 * box1.halfV * sv / 20.0;
+                const DVec3 p = box1.centre + DVec3(box1.axisU) * u + DVec3(box1.axisV) * v;
+                if (digshape::Contains(box2, p, 0.0)) ++inside;
+            }
+        }
+        return inside / 441.0;
+    };
+    for (const double radius : {100.0, 60000.0}) { // m
+        const int n = digshape::TilesPerEdge(radius);
+        const int hn = n / 2;
+        const double da = (kTestPi / 2.0) / n; // radians per tile
+        for (const int depth : {-2, -1, 0, 1}) {
+            auto checkPair = [&](const digshape::Id& a, const digshape::Id& b, double limit,
+                                 const char* what) {
+                const digshape::Box boxA = digshape::BoxFromId(radius, a);
+                const digshape::Box boxB = digshape::BoxFromId(radius, b);
+                const double fab = fraction(boxA, boxB);
+                EXPECT_LE(fab, limit) << what << " radius=" << radius << " depth=" << depth
+                                      << " fraction(a,b)=" << fab;
+                const double fba = fraction(boxB, boxA);
+                EXPECT_LE(fba, limit) << what << " radius=" << radius << " depth=" << depth
+                                      << " fraction(b,a)=" << fba;
+            };
+            // Same-face, limit 1/3: mid-face neighbours on face 0.
+            checkPair({0, (uint32_t)hn, (uint32_t)hn, depth, 1},
+                      {0, (uint32_t)(hn + 1), (uint32_t)hn, depth, 1}, 1.0 / 3.0, "same-face mid i");
+            checkPair({0, (uint32_t)hn, (uint32_t)hn, depth, 1},
+                      {0, (uint32_t)hn, (uint32_t)(hn + 1), depth, 1}, 1.0 / 3.0, "same-face mid j");
+            // Same-face and seam pairs at all 8 cube corners.
+            for (const int sx : {-1, 1}) {
+                for (const int sy : {-1, 1}) {
+                    for (const int sz : {-1, 1}) {
+                        const DVec3 sign{(double)sx, (double)sy, (double)sz};
+                        struct CornerTile { int face; int i; int j; };
+                        std::vector<CornerTile> corners;
+                        for (int f = 0; f < 6; ++f) {
+                            if (dotV(sign, kTestNormal[f]) != 1.0) continue; // face not at this corner
+                            const int i = dotV(sign, kTestU[f]) > 0.0 ? n - 1 : 0;
+                            const int j = dotV(sign, kTestV[f]) > 0.0 ? n - 1 : 0;
+                            corners.push_back({f, i, j});
+                            checkPair({(uint8_t)f, (uint32_t)i, (uint32_t)j, depth, 1},
+                                      {(uint8_t)f, (uint32_t)(i + (i == 0 ? 1 : -1)), (uint32_t)j, depth, 1},
+                                      1.0 / 3.0, "same-face corner i");
+                            checkPair({(uint8_t)f, (uint32_t)i, (uint32_t)j, depth, 1},
+                                      {(uint8_t)f, (uint32_t)i, (uint32_t)(j + (j == 0 ? 1 : -1)), depth, 1},
+                                      1.0 / 3.0, "same-face corner j");
+                        }
+                        for (std::size_t a = 0; a < corners.size(); ++a) {
+                            for (std::size_t b = a + 1; b < corners.size(); ++b) {
+                                checkPair({(uint8_t)corners[a].face, (uint32_t)corners[a].i,
+                                           (uint32_t)corners[a].j, depth, 1},
+                                          {(uint8_t)corners[b].face, (uint32_t)corners[b].i,
+                                           (uint32_t)corners[b].j, depth, 1},
+                                          0.39, "seam corner");
+                            }
+                        }
+                    }
+                }
+            }
+            // Seam, limit 0.39: mid-edge tile of every pair of faces sharing an edge.
+            for (int f = 0; f < 6; ++f) {
+                for (int g = f + 1; g < 6; ++g) {
+                    const double ndot = (double)kTestNormal[f].x * kTestNormal[g].x +
+                                        (double)kTestNormal[f].y * kTestNormal[g].y +
+                                        (double)kTestNormal[f].z * kTestNormal[g].z;
+                    if (ndot != 0.0) continue; // opposite faces share no edge
+                    const DVec3 d = DVec3((double)kTestNormal[f].x + (double)kTestNormal[g].x,
+                                          (double)kTestNormal[f].y + (double)kTestNormal[g].y,
+                                          (double)kTestNormal[f].z + (double)kTestNormal[g].z) *
+                                    (1.0 / std::sqrt(2.0)); // Normalize(Nf + Ng)
+                    auto tileOn = [&](int face) {
+                        const double a = std::atan(dotV(d, kTestU[face]) / dotV(d, kTestNormal[face]));
+                        const double b = std::atan(dotV(d, kTestV[face]) / dotV(d, kTestNormal[face]));
+                        return std::pair<int, int>{
+                            std::clamp((int)std::floor((a + kTestPi / 4.0) / da), 0, n - 1),
+                            std::clamp((int)std::floor((b + kTestPi / 4.0) / da), 0, n - 1)};
+                    };
+                    const auto tf = tileOn(f);
+                    const auto tg = tileOn(g);
+                    checkPair({(uint8_t)f, (uint32_t)tf.first, (uint32_t)tf.second, depth, 1},
+                              {(uint8_t)g, (uint32_t)tg.first, (uint32_t)tg.second, depth, 1},
+                              0.39, "seam mid-edge");
+                }
+            }
+        }
+    }
+}
+
+TEST(DigShape, HalfUpIsHalfLayerPlusSmallSag) {
+    for (const double radius : {100.0, 60000.0}) { // m
+        const int n = digshape::TilesPerEdge(radius);
+        const uint32_t hn = (uint32_t)(n / 2);
+        // Half a 0.5 m layer is 0.25 m; curvature sag adds only a little.
+        EXPECT_NEAR(digshape::BoxFromId(radius, digshape::Id{0, hn, hn, 0, 1}).halfUp, 0.25, 0.005)
+            << "radius=" << radius << " size 1";
+        EXPECT_NEAR(digshape::BoxFromId(radius, digshape::Id{0, hn & ~1u, hn & ~1u, 0, 2}).halfUp, 0.25, 0.005)
+            << "radius=" << radius << " size 2";
+    }
+}
+
 #endif // RAYLIBGAME_UNIT_TESTS
