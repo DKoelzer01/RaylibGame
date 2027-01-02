@@ -627,6 +627,7 @@ namespace {
                 if (e.op == NetPartOp::Place) {
                     Part part{}; part.type = (PartType)e.part.type; part.origin = { e.part.x, e.part.y, e.part.z }; part.orient = e.part.orient; part.material = e.part.material;
                     BuildTool_ApplyPart(*p, *plot, part);
+                    if (e.hasFree && IsFreePlaceable(part.type)) BuildTool_SetPlacedFree(*plot, part, FreeXform{ e.freeOx, e.freeOz, e.freeYaw10 });
                 } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove || e.op == NetPartOp::TubeFilter) { // (#2054, #1695) the server's belt layout
                     NetClient_ApplyBeltEdit(*plot, e);
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
@@ -1564,8 +1565,10 @@ uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* 
     q.facing[0] = facing.x; q.facing[1] = facing.y; q.facing[2] = facing.z;
     q.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
     if (!remove && hasFree) { // (#3289) a decor pose, clamped here as defence; the host re-checks
-        const FreeXform clamped{ (uint8_t)std::clamp((int)free.ox, 0, 15), (uint8_t)std::clamp((int)free.oz, 0, 15), (uint16_t)std::clamp((int)free.yaw10, 0, 3599) };
-        (void)clamped; // MsgPartRequest has no free-pose fields in this base (chunk 01); the pose is dropped until they land
+        q.hasFree = true;
+        q.freeOx = (uint8_t)std::clamp((int)free.ox, 0, 15);
+        q.freeOz = (uint8_t)std::clamp((int)free.oz, 0, 15);
+        q.freeYaw10 = (uint16_t)std::clamp((int)free.yaw10, 0, 3599);
     }
     q.partIndex = partIndex < 0 ? 0u : (uint32_t)partIndex;
     if (remove && !plot) return 0;

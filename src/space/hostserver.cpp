@@ -3772,6 +3772,7 @@ namespace {
                 || (IsMultiblockPart(part.type) && !*Multiblock_PartItem(part.type, part.material))) { // (#1429) no such casing/hatch/controller
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
             }
+            if (q.hasFree && !IsFreePlaceable(part.type)) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
             if (!PartOriginAllowed(q.plot, part)) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
             Plot* plot = nullptr;
             Vector3 anchor{ q.anchor[0], q.anchor[1], q.anchor[2] };
@@ -3822,6 +3823,7 @@ namespace {
             if (!rm.creative) rm.inventory.remove(item, cost);
             { std::string placer; for (const Session& s : sessions) if (s.id == session) placer = s.uuid; // (#3361) empty if not found: never another player's
               BuildTool_ApplyPart(*p, *plot, part, placer); }
+            if (q.hasFree) BuildTool_SetPlacedFree(*plot, part, FreeXform{ q.freeOx, q.freeOz, q.freeYaw10 });
             if (IsMachine(part.type)) RemoteMachinePlace(session, (int)part.type);
             if (bannerClaim) {
                 Claims_SetBanner(bannerClaim, plot->id, plot->partAt(part.origin));
@@ -3831,7 +3833,7 @@ namespace {
             }
             if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) TeamEvent(session, "placed", PartCostItem(part.type)); // (#338) "place" tasks
             if ((IsMachine(part.type) && part.material > 0) || IsMetalPart(part)) TeamEvent(session, "placed", item); // (#5163) a variant counts as its base and as itself, as BuildTool_Place
-            MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Place; out.body = q.body; out.plot = plot->id; out.part = q.part; out.part.material = part.material;
+            MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Place; out.body = q.body; out.plot = plot->id; out.part = q.part; out.part.material = part.material; out.hasFree = q.hasFree; out.freeOx = q.freeOx; out.freeOz = q.freeOz; out.freeYaw10 = q.freeYaw10;
             SendToJoined(out);
             SendUnformed(q.body, *plot); // (#1429 PR 3) a part in a structure's air cell, or one in the way
             // (#3859) the last piece of a rift arch repairs it: the placer's relics, once
