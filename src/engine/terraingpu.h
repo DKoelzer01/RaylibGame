@@ -13,6 +13,7 @@
 #include "voxel.h"
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 struct GpuBlockJob {
@@ -48,6 +49,8 @@ bool TerrainGpu_SampleBlock(const PlanetField& pf, Vector3 origin, float stride,
                             const std::vector<float>* caveSegs = nullptr); // (#615) the block's cave segments (blockCaveSegs)
 struct TerrainGpuStats { long long blocks = 0, batches = 0; double avgLatencyMs = 0.0; double gpuMsPerBlock = 0.0; float budgetMs = 0.0f; }; // gpuMsPerBlock: over the timed batches (0: none timed)
 TerrainGpuStats TerrainGpu_Stats();
+struct TerrainGpuDiag { int slotsInUse=0, queueBlocks=0, lastLaunched=0, lastLaunchedBlocks=0, launchLimit=0; float frameBudgetMs=0.0f; long long blocks=0, batches=0; std::string takeStop; };
+TerrainGpuDiag TerrainGpu_Diag(); // main thread, read-only
 void TerrainGpu_Unload();
 
 #endif

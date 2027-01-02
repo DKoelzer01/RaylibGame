@@ -109,24 +109,26 @@ namespace {
 
     // One batch off the queue into `jobs`: live blocks of one field, in priority order. `staleLeft`: stale entries the
     // walk may still retire this pump; at 0 it stops, and the next pump finds the front that much shorter.
+    std::string gLastTakeStop; // #5668 load log: why the last TakeBatch stopped (read-only diag)
     void TakeBatch(JobQueue& q, std::vector<GpuBlockJob>& jobs, int maxBlocks, bool hold, bool& backgroundSent, int& staleLeft, DeadJobs& dead) {
         const PlanetField* f = nullptr;
         int background = 0, skipped = 0;
+        bool stopped = false; // a break below set the reason; the loop-end reasons must not overwrite it
         for (auto it = q.begin(); it != q.end() && (int)jobs.size() < maxBlocks;) {
             GpuBlockJob& j = it->second;
-            if (hold && j.priority >= 0.0f) break; // #387 back-pressure: only edits while the uploads catch up
+            if (hold && j.priority >= 0.0f) { gLastTakeStop = "hold"; stopped = true; break; } // #387 back-pressure: only edits while the uploads catch up
             if (Stale(j)) {
-                if (staleLeft <= 0) break;
+                if (staleLeft <= 0) { gLastTakeStop = "stale-budget"; stopped = true; break; }
                 --staleLeft;
                 it = Retire(q, it, dead);
                 continue;
             }
             if (gBackgroundThrottle && j.priority >= gBackgroundFrom) { // the rest of the queue is background too
-                if (backgroundSent || background >= kMaxBackgroundBlocks) break;
+                if (backgroundSent || background >= kMaxBackgroundBlocks) { gLastTakeStop = "background-cap"; stopped = true; break; }
                 ++background;
             }
             if (f && j.field != f) { // another body's block: the next batch takes it (#387: don't walk the whole queue)
-                if (++skipped > kMaxSkipped) break;
+                if (++skipped > kMaxSkipped) { gLastTakeStop = "other-field"; stopped = true; break; }
                 ++it;
                 continue;
             }
@@ -134,6 +136,7 @@ namespace {
             jobs.push_back(std::move(j));
             it = q.erase(it);
         }
+        if (!stopped) gLastTakeStop = (int)jobs.size() >= maxBlocks ? "full" : "queue-empty";
         if (background > 0) backgroundSent = true;
     }
 
@@ -352,6 +355,7 @@ void TerrainGpu_SetBackground(float from, bool throttle) { gBackgroundFrom = fro
 // (#1122) At most this many new batches a frame (worldUpdate sets it from the frame time): fast flight high up asked for a
 // batch in every free slot every frame, and the density compute plus its uploads ate the frame (66 FPS at 250 m/s).
 static int gLaunchLimit = kSlots;
+static int gLastLaunched = 0, gLastLaunchedBlocks = 0; // #5668 load log: last pump's launches (read-only diag)
 void TerrainGpu_SetLaunchLimit(int n) { gLaunchLimit = n; }
 static float gFrameBudgetMs = 0.0f;
 void TerrainGpu_SetFrameBudget(float ms) { gFrameBudgetMs = ms; }
@@ -464,7 +468,7 @@ void TerrainGpu_Pump() {
     // Free slots: the next batch (blocks of one field, still wanted). The queue is in priority order, so background
     // blocks (#296) only come after the rest; while throttled, one small batch of them a frame.
     bool backgroundSent = false;
-    int launched = 0; // (#1122) batches started this frame
+    int launched = 0, launchedBlocks = 0; // (#1122) batches started this frame
     double budgetLeft = gFrameBudgetMs; // (#1924) GPU ms this frame's new batches may take
     int staleLeft = kStaleTakePerPump; // (#5605)
     { // (#5605) superseded blocks behind the live front are reclaimed too, a slice of a long queue a frame
@@ -488,6 +492,7 @@ void TerrainGpu_Pump() {
         }
         if (sl.jobs.empty()) break;
         ++launched;
+        launchedBlocks += (int)sl.jobs.size();
         budgetLeft -= (double)sl.jobs.size() * S.msPerBlock;
         if (S.disabled) {
             // Turned off after a mismatch: whatever was still queued is sampled on the CPU (once; new builds
@@ -504,6 +509,7 @@ void TerrainGpu_Pump() {
         }
         Dispatch(sl, true);
     }
+    gLastLaunched = launched; gLastLaunchedBlocks = launchedBlocks;
     FreeDead(S.dead, kStaleFreePerPump); // (#5605) outside the lock: submitting workers don't wait for the frees
 }
 
@@ -548,6 +554,20 @@ TerrainGpuStats TerrainGpu_Stats() {
     s.gpuMsPerBlock = S.timedBlocks ? S.timedMs / (double)S.timedBlocks : 0.0;
     s.budgetMs = gFrameBudgetMs;
     return s;
+}
+
+TerrainGpuDiag TerrainGpu_Diag() {
+    TerrainGpuDiag d;
+    std::lock_guard<std::mutex> lock(S.m);
+    for (const Slot& sl : S.slots) if (sl.fence || !sl.jobs.empty()) ++d.slotsInUse;
+    d.queueBlocks = (int)S.queue.size();
+    d.blocks = S.blocks; d.batches = S.batches;
+    d.launchLimit = gLaunchLimit;
+    d.frameBudgetMs = gFrameBudgetMs;
+    d.lastLaunched = gLastLaunched;
+    d.lastLaunchedBlocks = gLastLaunchedBlocks;
+    d.takeStop = gLastTakeStop;
+    return d;
 }
 
 void TerrainGpu_Unload() {
@@ -642,6 +662,20 @@ TEST(TerrainGpuQueue, LongStaleFrontIsBoundedAndDoesNotStarveLiveBlocks) {
     }
     EXPECT_EQ(taken, live);             // none lost, none twice
     EXPECT_EQ(token.use_count(), 1);    // every retired job's closures freed
+}
+TEST(TerrainGpuQueue, TakeBatchRecordsStopReason) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    std::vector<GpuBlockJob> jobs;
+    bool backgroundSent = false;
+    int staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 3, false, backgroundSent, staleLeft, dead);
+    EXPECT_EQ(gLastTakeStop, "queue-empty");
+    for (int i = 0; i < 3; ++i) Push(q, (float)i, (uint64_t)i, true, token);
+    jobs.clear();
+    TakeBatch(q, jobs, 2, false, backgroundSent, staleLeft, dead);
+    EXPECT_EQ(jobs.size(), 2u);
+    EXPECT_EQ(gLastTakeStop, "full");
 }
 TEST(TerrainGpuQueue, SweepReclaimsStaleBehindTheLiveFrontAcrossCalls) {
     JobQueue q; DeadJobs dead;
