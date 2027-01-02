@@ -5714,7 +5714,14 @@ bool Host_TestGiveInstance(uint32_t session, const std::string& item, const std:
 }
 bool Host_HasInstance(uint32_t session, const std::string& item, const std::string& data) {
     auto it = remotes.find(session);
-    return it != remotes.end() && it->second.inventory.findInstance(item, data) >= 0;
+    if (it == remotes.end()) return false;
+    const uint32_t book = Focus_BookId(data); // (#3695) the wait stamp (t/p) travels with a focus but is not its identity
+    if (book) {
+        const auto& grid = it->second.inventory.grid();
+        for (const InvSlot& s : grid) if (!s.empty() && s.id == item && Focus_BookId(s.data) == book) return true;
+        return false;
+    }
+    return it->second.inventory.findInstance(item, data) >= 0;
 }
 int Host_InstanceCount(uint32_t session, const std::string& item) {
     auto it = remotes.find(session);
@@ -6542,6 +6549,15 @@ TEST(SpellHost, RemoteHoldingFocusNeverBlocks) {
     EXPECT_EQ(c.body, 0u) << "not on a body";
     EXPECT_FALSE(Host_SpellCaster(id + 1, c)) << "no such session";
     Vector3 at{}; EXPECT_FALSE(Host_SpellTouch(id, 0x123456789ull, Vector3{ 0, 0, 0 }, 3.0f, at)) << "no such creature";
+    remotes.erase(id); sessions.pop_back();
+}
+
+TEST(SpellHost, HasInstanceIgnoresWaitStamp) {
+    const uint32_t id = 0xF3695u; Session s; s.id = id; sessions.push_back(s);
+    Remote& r = remotes[id]; ASSERT_GE(r.inventory.addInstance("wand", "b=7;t=999;p=7"), 0);
+    EXPECT_TRUE(Host_HasInstance(id, "wand", "b=7")) << "the stamped copy is the book-7 wand";
+    EXPECT_FALSE(Host_HasInstance(id, "wand", "b=8"));
+    EXPECT_FALSE(Host_HasInstance(id, "staff", "b=7"));
     remotes.erase(id); sessions.pop_back();
 }
 
