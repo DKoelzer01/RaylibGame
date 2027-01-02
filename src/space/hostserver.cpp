@@ -140,13 +140,6 @@ namespace {
         printf("host: %s\n", b);
         LOG_INFO("Host", "%s", b);
     }
-    // (#6929) A whole inventory layout, cell by cell: the wire chunk's MsgInvLayout, defined here (the wire
-    // definitions are still landing); NetMsg value 108, the next free one.
-    constexpr size_t kNetInvCells = (size_t)Inventory::kCells;
-    struct MsgInvLayout {
-        struct Cell { std::string id; int64_t centi = 0; std::string data; };
-        std::vector<Cell> cells;
-    };
     bool listening = false;
     int joins = 0;
     std::set<uint32_t> localClients;                   // tests: client connections opened in this process
@@ -3343,23 +3336,6 @@ namespace {
             if (std::fabs(d) >= 0.005) SendMsg(conn, ItemDelta(inv, item, d));
         }
     }
-    void NetWrite(NetWriter& w, const MsgInvLayout& m) { // (#6929)
-        w.u8(108);
-        w.varu(m.cells.size());
-        for (const auto& c : m.cells) { w.str(c.id.substr(0, 64)); w.vari(c.centi); w.str(c.data.substr(0, 255)); }
-    }
-    bool NetRead(NetReader& r, MsgInvLayout& m) { // (#6929)
-        const uint64_t n = r.varu();
-        if (n > kNetInvCells) return r.ok = false;
-        m.cells.clear();
-        for (uint64_t i = 0; i < n && r.ok; ++i) {
-            MsgInvLayout::Cell c;
-            c.id = r.str(64); c.centi = r.vari(); c.data = r.str(255);
-            if (c.centi < 0) r.ok = false;
-            m.cells.push_back(std::move(c));
-        }
-        return r.ok && r.atEnd();
-    }
     MsgInvLayout InvLayoutOf(const Inventory& inv) { // (#6929) one cell per grid cell, in order
         MsgInvLayout m;
         for (const InvSlot& c : inv.grid()) m.cells.push_back({ c.id, c.centi, c.data });
@@ -4517,7 +4493,7 @@ namespace {
                 if (rit != remotes.end()) SetPickupRules(rit->second.inventory.pickup, q);
                 return;
             }
-            case (NetMsg)108: { // (#6929) InvLayout: the client's re-arranged layout; only what the host already holds
+            case NetMsg::InvLayout: { // (#6929) InvLayout: the client's re-arranged layout; only what the host already holds
                 MsgInvLayout q;
                 if (!it->second.joined || !NetRead(r, q)) return;
                 auto rit = remotes.find(it->second.session);
