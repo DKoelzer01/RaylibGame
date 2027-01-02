@@ -1469,13 +1469,13 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         start[q] = (int32_t)(um - deep[q]);
         if (sea[q]) {
             const int d = away[(size_t)(j / S * T + i / S)];
-            if (d > kNear + 1) {
+            if (d > kNear + 1 && !getenv("S0OLD")) { // diag only
                 cutOff[q] = 1;
                 flat.setBedUm(i, j, swe::kBlockedBedUm);
                 continue;
             }
-            raise[q] = (int32_t)(std::max<int64_t>(0, start[q] - kMouthDepthUm) / kCellUm * kCellUm);
-            if (d == kNear + 1) held.push_back(q);
+            if (!getenv("S0OLD")) raise[q] = (int32_t)(std::max<int64_t>(0, start[q] - kMouthDepthUm) / kCellUm * kCellUm);
+            if (d == kNear + 1 && !getenv("S0OLD")) held.push_back(q);
         }
         flat.setBedUm(i, j, w.g.bedUm(i, j) + raise[q]);
         flat.setCut(i, j, w.g.cut(i, j)); // (#6092)
@@ -1528,7 +1528,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     int ticks2D = 0;
     // (#6865) see kStillBlock: the columns watched (all but walls and generated sea), and their depth a block ago
     std::vector<std::pair<size_t, int32_t>> watch;
-    for (size_t q = 0; budget && cfg.stillUm > 0 && q < col.size(); ++q) {
+    for (size_t q = 0; budget && cfg.stillUm > 0 && !getenv("S0OLD") && q < col.size(); ++q) {
         const Column& c = col[q];
         const bool generatedSea = cfg.seaUm != INT64_MIN && c.flow == Flow::None && c.depthUm > 0 && std::abs(c.bedUm + c.depthUm - cfg.seaUm) <= 10000;
         if (!b.wall[q] && !generatedSea) watch.push_back({ q, flat.depthUm((int)(q % W), (int)(q / W)) });
