@@ -175,6 +175,56 @@ void Report(Ctx& c, const Snap& a, const Snap& s, const std::vector<char>& drySe
     fflush(stdout);
 }
 
+// Probe only (S0DIAG_LAKESILL): the bodies of generated lake water in the window, and the crest between each and the edge.
+void LakeSill(Ctx& c, const Snap& s) {
+    const double base = (double)(s.floorM - c.f->radius);
+    std::vector<char> lake((size_t)kN * kN, 0), done((size_t)kN * kN, 0);
+    for (int y = 0; y < kN; ++y)
+        for (int x = 0; x < kN; ++x) {
+            const size_t q = (size_t)y * kN + x;
+            float level = 0.0f, outside = 0.0f;
+            lake[q] = c.gen(kMid - kHalf + x, kMid - kHalf + y).flow == s0sites::Flow::None && s.c[q].um > kWet &&
+                      c.f->rivers()->lakeAt(c.dirAt({ (float)(x - kHalf), (float)(y - kHalf) }), level, outside) && outside < RiverNetwork::kLakeMargin;
+        }
+    const auto bed = [&](size_t q) { return base + s.c[q].bed * 1e-6; };
+    const auto nbs = [](int k) { const int x = k % kN, y = k / kN; return std::array<int, 4>{ x > 0 ? k - 1 : -1, x < kN - 1 ? k + 1 : -1, y > 0 ? k - kN : -1, y < kN - 1 ? k + kN : -1 }; };
+    const auto onEdge = [](int k) { const int x = k % kN, y = k / kN; return x == 0 || y == 0 || x == kN - 1 || y == kN - 1; };
+    for (size_t q0 = 0; q0 < lake.size(); ++q0) {
+        if (!lake[q0] || done[q0]) continue;
+        std::vector<int> body{ (int)q0 };
+        done[q0] = 1;
+        bool edge = false;
+        double sx = 0.0, sy = 0.0, lo = 1e9;
+        for (size_t n = 0; n < body.size(); ++n) {
+            const int k = body[n];
+            edge |= onEdge(k);
+            sx += k % kN; sy += k / kN; lo = std::min(lo, bed((size_t)k));
+            for (const int m : nbs(k))
+                if (m >= 0 && lake[(size_t)m] && !done[(size_t)m]) { done[(size_t)m] = 1; body.push_back(m); }
+        }
+        if (body.size() < 20) continue;
+        // the lowest level at which this body reaches the window's edge
+        std::vector<double> at(lake.size(), 1e9);
+        std::vector<int> from(lake.size(), -1);
+        std::priority_queue<std::pair<double, int>, std::vector<std::pair<double, int>>, std::greater<>> next;
+        for (const int k : body) { at[(size_t)k] = bed((size_t)k); next.push({ at[(size_t)k], k }); }
+        int end = -1;
+        while (!next.empty() && end < 0) {
+            const auto [h, k] = next.top();
+            next.pop();
+            if (onEdge(k)) { end = k; break; }
+            for (const int m : nbs(k))
+                if (m >= 0 && std::max(h, bed((size_t)m)) < at[(size_t)m]) { at[(size_t)m] = std::max(h, bed((size_t)m)); from[(size_t)m] = k; next.push({ at[(size_t)m], m }); }
+        }
+        int top = end;
+        for (int a = end; a >= 0; a = from[(size_t)a])
+            if (bed((size_t)a) > bed((size_t)top)) top = a;
+        printf("LP body: %zu cols, centre %.0f,%.0f, lowest bed %.4f, touches edge %d, crest to edge %.4f m at %d,%d\n", body.size(), sx / body.size(), sy / body.size(),
+               lo, (int)edge, end >= 0 ? at[(size_t)end] : 0.0, top % kN, top / kN);
+    }
+    fflush(stdout);
+}
+
 // Probe only (S0DIAG_LAKEEDGE): where the lake's level comes from. Store outside the window, the edge pairs, the sills.
 void LakeEdge(Ctx& c, s0world::World& w, const Snap& s) {
     const s0sites::Site* site = w.site();
@@ -872,6 +922,7 @@ void Diag(ScenarioCtx& sc) {
         Hollow(c, snaps[0]);
         const bool edgeProbe = getenv("S0DIAG_LAKEEDGE") && cases && n == 0;
         if (edgeProbe) LakeEdge(c, *w, snaps[0]);
+        if (getenv("S0DIAG_LAKESILL")) { LakeSill(c, snaps[0]); sc.check("lake sill printed", true); return; }
         int at = 0;
         for (const int t : { 300, 600, 1200, 2400, 4800 }) {
             for (; at < t; ++at) Step(c, *w, home);
