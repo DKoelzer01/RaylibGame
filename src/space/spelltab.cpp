@@ -50,6 +50,9 @@ float panX = 0.0f, panY = 0.0f, canvasW = 30.0f, canvasH = 16.0f;
 // at 80% so the nodes sit nearer the size of the window's other text (GUESS).
 constexpr float kZoomDefault = 0.8f, kZoomMin = 0.4f, kZoomMax = 1.6f, kZoomStep = 1.15f, kWheelPan = 3.0f; // zoom per wheel notch; cells per notch
 float zoom = kZoomDefault, canvasBase = 16.0f;
+// (#7024) Last frame's left-column geometry: width, inner width (padding removed) and the widest slot row drawn.
+float leftWLast = 0.0f, leftInnerLast = 0.0f, maxSlotRowLast = 0.0f;
+float SpellTab_LeftWidth(float availX, float em) { return std::clamp(availX * 0.22f, 14.0f * em, 18.0f * em); }
 bool dragSnapped = false, paramSnapped = false; // (#2917) one undo step per drag / per number-field drag, not one per frame
 int selNode = -1, selWire = -1;
 std::vector<int> selNodes; // (#2917) box selection: node indices; 2+ of them move and delete as a group
@@ -671,7 +674,8 @@ void SpellTab_Draw() {
     const float em = ImGui::GetFontSize(), gap = ImGui::GetStyle().ItemSpacing.x;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float bottomH = std::min(avail.y * 0.25f, 6.0f * ImGui::GetTextLineHeightWithSpacing()), topH = std::max(4.0f * em, avail.y - bottomH - ImGui::GetStyle().ItemSpacing.y);
-    const float leftW = std::clamp(avail.x * 0.2f, 8.0f * em, 12.0f * em), rightW = std::clamp(avail.x * 0.22f, 9.0f * em, 14.0f * em), midW = std::max(6.0f * em, avail.x - leftW - rightW - 2.0f * gap);
+    const float leftW = SpellTab_LeftWidth(avail.x, em), rightW = std::clamp(avail.x * 0.22f, 9.0f * em, 14.0f * em), midW = std::max(6.0f * em, avail.x - leftW - rightW - 2.0f * gap);
+    leftWLast = leftW; leftInnerLast = leftW - 2.0f * ImGui::GetStyle().WindowPadding.x; maxSlotRowLast = 0.0f;
 
     // Left: the focus, its slots, the buttons, the budgets.
     ImGui::BeginChild("spell_left", ImVec2(leftW, topH));
@@ -691,7 +695,9 @@ void SpellTab_Draw() {
             } else if (!program.empty()) name = "(needs your tome)";
         } else name = "(unfinished)";
         const bool dirty = SpellEditor_HasDraft(selItem, selBook, s) && SpellEditor_Dirty(SpellEditor_Draft(selItem, selBook, s, program));
-        if (ImGui::Selectable(TextFormat("%d  %s  %s%s##slot%d", s + 1, name.c_str(), cost.c_str(), dirty ? " *" : "", s), s == selSlot)) Select(selItem, selBook, s);
+        const std::string label = TextFormat("%d  %s  %s%s", s + 1, name.c_str(), cost.c_str(), dirty ? " *" : "");
+        maxSlotRowLast = std::max(maxSlotRowLast, ImGui::CalcTextSize(label.c_str()).x);
+        if (ImGui::Selectable((label + "##slot" + std::to_string(s)).c_str(), s == selSlot)) Select(selItem, selBook, s);
     }
     if (selSlot != std::clamp(selSlot, 0, ft.slots - 1) || draft != CurrentDraft()) { ImGui::EndChild(); return; }   // (another slot: the next frame draws it)
     ImGui::Separator();
@@ -791,6 +797,8 @@ void SpellTab_Draw() {
 int SpellTab_TestFrames() { return frames; }
 int SpellTab_TestNodesDrawn() { return nodesDrawn; }
 void SpellTab_TestCanvasEm(float& w, float& h) { w = canvasW; h = canvasH; }
+void SpellTab_TestLeftFit(float& w, float& inner, float& row) { w = leftWLast; inner = leftInnerLast; row = maxSlotRowLast; }
+float SpellTab_TestLeftWidthAt(float availX, float em) { return SpellTab_LeftWidth(availX, em); }
 bool SpellTab_TestSelect(const std::string& item, uint32_t book, int slot) {
     if (!SpellHost_EnsureTables()) return false;
     const int type = Foci_Find(item);
