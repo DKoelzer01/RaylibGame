@@ -257,6 +257,23 @@ int StackLimit(const std::string& id) {
 
 static int64_t ToCenti(double amount) { return (int64_t)llround(amount * 100.0); }
 
+// (#3695) A focus wait is only the `t`/`p` stamp: data with no other key is still a plain copy.
+static bool PlainWaitOnly(const InvSlot& s) {
+    if (!s.hasData()) return true;
+    size_t pos = 0;
+    while (pos < s.data.size()) {
+        const size_t end = s.data.find(';', pos);
+        const std::string item = s.data.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        const size_t eq = item.find('=');
+        if (eq == std::string::npos || eq == 0 || eq + 1 >= item.size()) return false;
+        const std::string key = item.substr(0, eq);
+        if (key != "t" && key != "p") return false;
+        if (end == std::string::npos) break;
+        pos = end + 1;
+    }
+    return true;
+}
+
 int64_t Inventory::room(const std::string& id) const {
     const int64_t cap = (int64_t)StackLimit(id) * 100;
     int64_t r = 0;
@@ -426,7 +443,7 @@ double Inventory::addAmount(const std::string& id, double amount, float heat, bo
     for (int i = 0; i < kSlots; ++i) { // top up stacks of it first (not the off hand's, #165)
         InvSlot& s = slots[i];
         if (left <= 0) break;
-        if (s.empty() || s.id != id || s.hasData()) continue; // (#1446) plain stacks only
+        if (s.empty() || s.id != id || !PlainWaitOnly(s)) continue; // (#1446, #3695) plain stacks only (a t/p wait is plain)
         const int64_t put = std::min(left, cap - s.centi);
         if (put > 0) { s.freshLeft = MixFresh(s.centi, s.freshLeft, put, fresh); s.heat = MixHeat(s.centi, s.heat, put, heat); s.centi += put; left -= put; }
     }
@@ -565,13 +582,13 @@ bool Inventory::removeAmount(const std::string& id, double amount) {
     const int64_t want = ToCenti(amount);
     if (want <= 0) return true;
     int64_t have = 0;
-    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) have += s.centi;
+    for (const InvSlot& s : slots) if (!s.empty() && PlainWaitOnly(s) && ItemMatches(id, s.id)) have += s.centi;
     if (packs) have += packCenti(id);
     if (have < want) return false;
     int64_t left = want;
     auto takeFrom = [&](int i) {
         InvSlot& s = slots[i];
-        if (left <= 0 || s.empty() || s.hasData() || !ItemMatches(id, s.id)) return; // (#1446) never an item with data
+        if (left <= 0 || s.empty() || !PlainWaitOnly(s) || !ItemMatches(id, s.id)) return; // (#1446, #3695) never an item with real data
         const int64_t take = std::min(left, s.centi);
         s.centi -= take; left -= take;
         if (s.centi <= 0) s = InvSlot{};
@@ -601,14 +618,14 @@ bool Inventory::removeAmount(const std::string& id, double amount) {
 
 double Inventory::amount(const std::string& id) const {
     int64_t c = 0;
-    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) c += s.centi;
+    for (const InvSlot& s : slots) if (!s.empty() && PlainWaitOnly(s) && ItemMatches(id, s.id)) c += s.centi;
     if (packs) c += packCenti(id);
     return c / 100.0;
 }
 
 int Inventory::count(const std::string& id) const {
     int64_t c = 0;
-    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) c += s.centi;
+    for (const InvSlot& s : slots) if (!s.empty() && PlainWaitOnly(s) && ItemMatches(id, s.id)) c += s.centi;
     if (packs) c += packCenti(id);
     return (int)(c / 100);
 }
@@ -674,7 +691,7 @@ int Inventory::findInstance(const std::string& id, const std::string& data) cons
 
 std::unordered_map<std::string, int> Inventory::all() const {
     std::unordered_map<std::string, int64_t> c;
-    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData()) c[s.id] += s.centi; // (#1446) plain items
+    for (const InvSlot& s : slots) if (!s.empty() && PlainWaitOnly(s)) c[s.id] += s.centi; // (#1446, #3695) plain items
     std::unordered_map<std::string, int> out;
     for (auto& kv : c) if (kv.second >= 100) out[kv.first] = (int)(kv.second / 100);
     return out;
@@ -1538,6 +1555,24 @@ TEST_F(InventoryTest, StampInstanceDataGivesAPlainCopyAJournaledRecord) {
     EXPECT_FALSE(inv.stampInstanceData(stack, "t=9")) << "a multi-unit plain stack has no single copy to stamp";
     EXPECT_FALSE(inv.stampInstanceData(-1, "t=1"));
     EXPECT_FALSE(inv.stampInstanceData(a, ""));
+}
+
+TEST_F(InventoryTest, StampedPlainWandPassesPlainChecks) {
+    Inventory inv;
+    ASSERT_EQ(inv.addAmount("wand", 1), 0.0);
+    const int a = inv.findInstance("wand", "");
+    ASSERT_GE(a, 0);
+    ASSERT_TRUE(inv.stampInstanceData(a, "t=999;p=7"));
+    EXPECT_EQ(inv.count("wand"), 1);
+    EXPECT_DOUBLE_EQ(inv.amount("wand"), 1.0);
+    EXPECT_EQ(inv.addAmount("wand", 1), 0.0) << "a fresh wand tops up the waiting copy";
+    EXPECT_EQ(inv.count("wand"), 2);
+    EXPECT_DOUBLE_EQ(inv.amount("wand"), 2.0);
+    EXPECT_EQ(inv.all()["wand"], 2);
+    ASSERT_GE(inv.addInstance("wand", "h=flint"), 0);
+    EXPECT_EQ(inv.count("wand"), 2) << "a real record is still not plain";
+    EXPECT_TRUE(inv.removeAmount("wand", 2));
+    EXPECT_EQ(inv.count("wand"), 0);
 }
 
 TEST_F(InventoryTest, AddInstanceFailsWhenNoCellIsFree) {
