@@ -164,6 +164,9 @@ inline int32_t PondNodeWater(int32_t own, int32_t pondLevel, int32_t fill, int32
 // group's bbox widened by 200 m, clamped to the height field extent, snapped
 // to multiples of 10 m; path cost is the max ground on it. INT32_MIN if the
 // deepest footprint node is at most 500 mm deep, INT32_MAX if it is unreached.
+// The box ring is an outlet, so the box rejects lakes whose held shape needs more
+// than 200 m of ground (#6809, seeds 42/7/1234: 15/31/32 more than a whole-world
+// flood); accepted.
 inline int32_t PondSill10(const Field& h, const std::vector<std::pair<int64_t, int64_t>>& nodes25, int32_t level) {
     if (nodes25.empty()) return INT32_MAX;
     int64_t minI = nodes25[0].first, maxI = minI, minJ = nodes25[0].second, maxJ = minJ;
