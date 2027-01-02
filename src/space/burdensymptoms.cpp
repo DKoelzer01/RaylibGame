@@ -160,6 +160,11 @@ namespace {
     std::unordered_map<uint32_t, std::pair<BurdenShade, uint64_t>> gRemoteShades; // state, creature net id
 }
 
+bool BurdenSymptoms_RemoteInWard(Planetoid* body, const DVec3& worldPos) {
+    if (!body || !body->plots) return false;
+    return Shrine_InWard(*body->plots, body->toLocalD(worldPos));
+}
+
 void BurdenSymptoms_HostShade(Scene& world, uint32_t session, float burden, Planetoid* body, const DVec3& worldPos, float dt) {
     auto it = gRemoteShades.find(session);
     const bool present = it != gRemoteShades.end() && it->second.first.present;
@@ -172,7 +177,8 @@ void BurdenSymptoms_HostShade(Scene& world, uint32_t session, float burden, Plan
         if (Animals_FindNet(id) < 0) { Shade_Gone(state); id = 0; } // it fell
         else dist = Animals_DistanceTo(id, body, worldPos); // null body: -1 (away)
     }
-    switch (Shade_Update(state, burden, ShadeDay(world), dist, dt, BurdenQuiet{})) {
+    BurdenQuiet quiet; quiet.inWard = BurdenSymptoms_RemoteInWard(body, worldPos);
+    switch (Shade_Update(state, burden, ShadeDay(world), dist, dt, quiet)) {
         case ShadeAct::Warn: break; // a remote shade makes no caption or sound
         case ShadeAct::Summon:
             id = body ? Animals_SpawnHauntAt(world, body, worldPos, "shade", kShadeDist, session) : 0;
@@ -426,6 +432,17 @@ TEST(BurdenShade, HostShadeSessionsAreIndependent) {
     BurdenSymptoms_HostShadeDrop(4244);
     EXPECT_EQ(BurdenSymptoms_HostShadeId(4243), 0u);
     EXPECT_EQ(BurdenSymptoms_HostShadeId(4244), 0u);
+}
+
+TEST(BurdenShade, RemoteInWardFollowsTheShrineWard) {
+    Planetoid body("ward-test", DVec3{}, std::make_shared<EmptyField>(1000.0f), 1000.0f);
+    body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->createAt(1, Vector3{0.0f, 100.0f, 0.0f});
+    ASSERT_NE(plot, nullptr);
+    ASSERT_GE(plot->place(Part{PartType::Shrine, {0, 0, 0}, 0, 0}), 0);
+    EXPECT_TRUE(BurdenSymptoms_RemoteInWard(&body, body.toWorldD(DVec3(plot->toBody(Vector3{0.5f, 0.75f, 0.5f}))))) << "pillar middle";
+    EXPECT_FALSE(BurdenSymptoms_RemoteInWard(&body, body.toWorldD(DVec3(plot->toBody(Vector3{17.5f, 0.75f, 0.5f}))))) << "past the 16 m ward";
+    EXPECT_FALSE(BurdenSymptoms_RemoteInWard(nullptr, DVec3{}));
 }
 
 TEST(BurdenShade, ClientRunsPresentationWithoutOwningTheCreature) { // (#3907)

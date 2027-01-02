@@ -62,6 +62,7 @@ void Shade_Gone(BurdenShade& s);          // it fell, or could not be placed
 class Scene;
 void BurdenSymptoms_Update(Scene& world, float dt);   // local player: advances the wisp and the shade (from the magic update)
 uint64_t BurdenSymptoms_ShadeId();                    // the shade's animal net id, 0 none (tests)
+bool BurdenSymptoms_RemoteInWard(Planetoid* body, const DVec3& worldPos); // whether a remote host's world position is inside a shrine's ward
 void BurdenSymptoms_HostShade(Scene& world, uint32_t session, float burden, Planetoid* body, const DVec3& worldPos, float dt);
 void BurdenSymptoms_HostShadeDrop(uint32_t session); // despawn its shade (if any) and erase its state
 uint64_t BurdenSymptoms_HostShadeId(uint32_t session); // tests: 0 none
