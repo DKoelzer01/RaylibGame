@@ -366,6 +366,23 @@ def main_conf(folder, dump, seed, outdir, picdir, cx, cy, name):  # pin 100 m | 
     print('CONFPIC %s: at %.0f %.0f, camera %.0f %.0f eye %.1f; view %d m, contour %d m' % (name, cx, cy, cam[0], cam[1], eye, int(m * e.STEP), every))
 
 
+def main_sites(folder, dump, seed, outdir, picdir):  # added after the run: two confluences for the pictures, by largest pin shift
+    w = f.setup(folder, dump)
+    rv, nodes = w['rv'], w['nodes']
+    near, done = repin(w, 30)['pin'], []
+    for cx, cy, half, name in ((4913, 13287, 350, 'conf1'), (5075, 13237, 500, 'conf2')):
+        cand = []
+        for a in rv.conf - set(rv.held) - rv.lakepins:
+            x, y = rv.spot(a)
+            arms = sorted((nodes[d]['area'] for d in rv.donors[a]), reverse=True)
+            if abs(x - cx) <= half and abs(y - cy) <= half and len(arms) > 1 and all(math.dist((x, y), d) > 200 for d in done):
+                cand.append((math.dist(w['pin'][a][0], near[a][0]) * 10, arms[1] / 1000, x, y))
+        shift, km2, x, y = max(cand)
+        done.append((x, y))
+        print('CONF %s seed %d: at %.0f %.0f, pin shift 100 vs 30 %.0f m, smaller arm %.1f km2' % (name, seed, x, y, shift, km2))
+        main_conf(folder, dump, seed, outdir, picdir, x, y, '%s-seed%d' % (name, seed))
+
+
 def main():
     sys.stdout.reconfigure(line_buffering=True)
     a = sys.argv[1:]
@@ -373,6 +390,8 @@ def main():
         main_run(a[1], a[2], int(a[3]), a[4], a[5])
     elif a[0] == 'pics':
         main_pics(a[1], a[2], int(a[3]), a[4], a[5], a[6], int(a[7]))
+    elif a[0] == 'sites':
+        main_sites(a[1], a[2], int(a[3]), a[4], a[5])
     else:
         main_conf(a[1], a[2], int(a[3]), a[4], a[5], float(a[6]), float(a[7]), a[8])
 
