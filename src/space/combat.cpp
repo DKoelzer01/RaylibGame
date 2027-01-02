@@ -1134,7 +1134,7 @@ bool Combat_TestFrame(Scene& world) {
         const int wear = s.toolWear.used.count("stone_axe") ? s.toolWear.used["stone_axe"] : 0;
         printf("bench: combat: normal death: stone %d, dirt %d, axe wear %d of %d\n", s.inventory.count("stone"), s.inventory.count("dirt"), wear, ToolDurability(ToolOf("stone_axe")));
         check(sv.dead && s.inventory.count("stone") == 90 && s.inventory.count("dirt") == 5 && s.inventory.count("stone_axe") == 1 && wear == ToolDurability(ToolOf("stone_axe")) / 10,
-              "normal: a tenth of each resource stack (rounded down) and a tenth of tool life");
+              "normal: a tenth of the total carried of each resource kind (rounded down) and a tenth of tool life");
         step = 10;
         return false;
     }

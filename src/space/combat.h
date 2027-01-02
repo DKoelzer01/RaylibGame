@@ -113,8 +113,9 @@ void Combat_RefreshArmour(SurvivalState& sv, float weaponKg); // (#1220) resist,
 void Combat_ShakeCamera(Scene& world, const PlayerSession& s, bool reduceMotion);
 bool Combat_HitStop(const PlayerSession& s, bool reduceMotion);
 
-// Death losses by the world's difficulty (#165): peaceful, tools wear a tenth; normal, also a tenth of each resource
-// stack; hard, everything goes into a grave at the death spot (a waypoint; walk up to it to take it all back).
+// Death losses by the world's difficulty (#165): peaceful, tools wear a tenth; normal, also a tenth of the total
+// carried of each resource kind (inventory plus every held pack), rounded down to whole units; hard, everything
+// goes into a grave at the death spot (a waypoint; walk up to it to take it all back).
 void Combat_OnDeath(PlayerSession& s);
 int Combat_GraveCount();
 // (#828) Whether the waypoint `name` on `body` is a grave; `label` then reads as the map shows it ("bob's grave 2, open to
