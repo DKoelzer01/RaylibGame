@@ -2916,3 +2916,18 @@ The user saw the pictures and clips and answered seven questions.
 - The piece that spans limits the run, not the wall it is fixed to: an oak board on a stone wall starts with oak's value, stone at the end of an oak run
   stays unsupported. Guesses: wood 10, iron 16, heat shield 10, masonry 0. Values are not raised just to get the count of unsupported parts to zero.
 - F9 loading (#5668): the near-area rule also waits for trees within 300 m (a guess).
+
+## Six answers by the user (user, 2027-01-02, 00:05 CST, #3695, #3087, #6882, #5387)
+
+- **Lanes:** six Claude lanes go on (Water & physics, Terrain, Worldgen, Magic, Engine & performance, Tools & CI). In the
+  user's words: "other lanes continue as local lanes (1 or 2 active at a time depending on local model usage)". Replaces the
+  rule that the local workers stay paused until the weekly usage is over 80 %.
+- **Spell recharge (#3695 (sum or max for focus delay and recharge)): per focus item,** as ruled on 2026-12-11. A second
+  focus is ready while the first recharges. What is built (per player) gets changed.
+- **Trader small talk (#3087 (trader conversations)): one more training** with old and new rows together. Line, set before
+  the run: 30 of 60 good replies and at most 10 % bad own replies. The user sees raw replies before anything goes in. Missed =
+  back to the user.
+- **Trader deal sentences (#6882 (written trader sentences)):** the 58 lines and the 8 off-world lines go in as shown.
+- **Tubes (#5387 (tubes on the floor layer)):** items are hard to see from 15 m; that stays as it is.
+- **Chained `after` triggers (#3695; Planner, from the same ruling, revertible):** the payload delays along one chain add
+  up in the wind-up; across parallel branches the largest counts.
