@@ -231,11 +231,11 @@ public:
     std::function<void(const std::string&, double)> onAdded;
     int muted = 0;
     MicroLedger microCredit; // (#3405) the sub-centi remainder a microblock charge or refund leaves (kept per player, saved with the slots)
+    // The open packs into `out`; how many.
+    int openPacks(uint32_t (&out)[kActivePacks]) const;
 private:
     // Room for `id` across the grid in hundredths (existing stacks plus empty slots).
     int64_t room(const std::string& id) const;
-    // The open packs into `out`; how many.
-    int openPacks(uint32_t (&out)[kActivePacks]) const;
     Pack* openPack(uint32_t n) const; // null: not held, closed, or no such pack
     int64_t packCenti(const std::string& id) const;
     std::vector<InvSlot> slots;
