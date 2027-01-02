@@ -1201,6 +1201,11 @@ void Site::update(int px, int py) {
     pend->at = h ? h->tickNo() + cfg.swapTicks : 0;
     rememberLeaving(nx, ny);
     pend->known = known(nx, ny);
+    {
+        long long st = 0, kp = 0;
+        for (const Known& k : pend->known) { st += k.total >= 0 && k.floor < 0; kp += k.kept; }
+        printf("DIAG build (%d, %d): stored %lld, with kept speed %lld, cache %zu\n", nx, ny, st, kp, lastVel.size());
+    }
     pend->above = aboveEdges(nx, ny);
     pend->edits = edits;
     pend->cut = cutBoxes(nx, ny);
@@ -1452,6 +1457,12 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         return;
     }
     if (std::any_of(known.begin(), known.end(), [](const Known& k) { return k.total >= 0; })) {
+        long long fr = 0, kp = 0, df = 0;
+        for (size_t q = 0; q < col.size(); ++q) {
+            fr += !b.wall[q] && col[q].flow != Flow::None && known[q].total < 0 && b.genUm[q] > 0;
+            if (known[q].kept) { ++kp; df += known[q].velX != b.velX[q]; }
+        }
+        printf("DIAG SettleStrip: fresh river %lld, kept %lld, kept velX differs from profile %lld\n", fr, kp, df);
         SettleStrip(b, cfg, c2, col, known, floor, js, stop);
         return;
     }
