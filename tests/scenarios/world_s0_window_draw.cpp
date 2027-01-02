@@ -5,6 +5,7 @@
 #include "scenario.h"
 #include "fallstrands.h"
 #include "fluid.h"
+#include "plots.h"
 #include "s0surface.h"
 #include "s0world.h"
 #include "voxel.h"
@@ -214,6 +215,65 @@ void AtRealFall(ScenarioCtx& c) {
 bool Idle(ScenarioCtx& c) {
     c.waitingFor("an idle world (terrain streamed) for the picture");
     return WorldIdle();
+}
+
+Plot* ContactPlot = nullptr;
+
+// Mean luminance (0-255) of the r px square round at on the screen.
+double ContactBoxLum(Vector2 at, int r) {
+    const Image img = LoadImageFromScreen();
+    double sum = 0;
+    long n = 0;
+    for (int y = (int)std::max(0.0f, at.y - r); y < std::min((float)img.height, at.y + r + 1.0f); ++y)
+        for (int x = (int)std::max(0.0f, at.x - r); x < std::min((float)img.width, at.x + r + 1.0f); ++x, ++n) {
+            const Color p = GetImageColor(img, x, y);
+            sum += 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+        }
+    UnloadImage(img);
+    return n ? sum / (double)n : 0.0;
+}
+
+// The block from side s (1: +x, -1: -x), 6 m off and 3 m up, sun over the subject.
+void ContactLook(ScenarioCtx& c, float s) {
+    const Vector3 eye = ContactPlot->toBody({ 0.5f + 6.0f * s, 3.0f, 0.5f });
+    const Vector3 target = ContactPlot->toBody({ 0.5f, 0.0f, 0.5f });
+    c.camera(eye, target, ContactPlot->up);
+    DaySun(c, eye, target);
+}
+
+// Screen pixels of a body-local point, from the camera's view and a 45-degree fovy.
+Vector2 ContactScreen(ScenarioCtx& c, Vector3 p) {
+    const Vector3 w = c.body->toWorld(p);
+    const Matrix view = MatrixLookAt(c.world.camera.position, c.world.camera.target, c.world.camera.up);
+    const Matrix proj = MatrixPerspective(45.0f * DEG2RAD, (float)GetScreenWidth() / std::max(1, GetScreenHeight()), 1.0f, 1.0e9f);
+    const Matrix vp = MatrixMultiply(view, proj); // raylib's MatrixMultiply(a, b) is b * a
+    const Vector4 clip{ vp.m0 * w.x + vp.m4 * w.y + vp.m8 * w.z + vp.m12,
+                        vp.m1 * w.x + vp.m5 * w.y + vp.m9 * w.z + vp.m13,
+                        vp.m2 * w.x + vp.m6 * w.y + vp.m10 * w.z + vp.m14,
+                        vp.m3 * w.x + vp.m7 * w.y + vp.m11 * w.z + vp.m15 };
+    return { (clip.x / clip.w * 0.5f + 0.5f) * (float)GetScreenWidth(), (1.0f - (clip.y / clip.w * 0.5f + 0.5f)) * (float)GetScreenHeight() };
+}
+
+// How much darker the ground at the block's foot is than open ground 4 m to side s.
+double ContactDark(ScenarioCtx& c, float s, const char* name) {
+    const double base = ContactBoxLum(ContactScreen(c, ContactPlot->toBody({ 0.5f, 0.0f, 0.5f })), 8);
+    const double open = ContactBoxLum(ContactScreen(c, ContactPlot->toBody({ 0.5f + 4.0f * s, 0.0f, 0.5f })), 8);
+    const double darkening = open > 1.0 ? 1.0 - base / open : 0.0;
+    c.metric(std::string(name) + " base", base);
+    c.metric(std::string(name) + " open", open);
+    c.metric(std::string(name) + " darkening", darkening);
+    return open > 1.0 ? 1.0 - base / open : 0.0;
+}
+
+// True when the screen is one flat colour (a null GL run draws nothing).
+bool ContactBlank() {
+    const Image img = LoadImageFromScreen();
+    bool blank = true;
+    for (int y = 0; y < img.height && blank; y += 8)
+        for (int x = 0; x < img.width && blank; x += 8)
+            blank = ColorToInt(GetImageColor(img, x, y)) == ColorToInt(GetImageColor(img, 0, 0));
+    UnloadImage(img);
+    return blank;
 }
 
 } // namespace
@@ -437,6 +497,84 @@ SCENARIO("world/s0-window-falls") {
         c.note(counted);
         c.check("the trial's fall is whiter", wOn >= 20.0 && wOn >= 1.2 * wOff, counted);
         c.check("dark water shows between its streams", dOn >= 4.0 && wOn <= 70.0 && dOn >= 3.0 * dOff, counted);
+        return true;
+    });
+    s.step("a contact shadow at the block by the fall, trial off and on", 180.0, [](ScenarioCtx& c) {
+        static int phase = 0;
+        static double from = -1.0, darkOff = 1.0, darkOn = 1.0;
+        static int sheetsOn = 0;
+        if (phase == 0) {
+            const Vector3 t = Vector3Normalize(kFallToward);
+            const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0.0f, 1.0f, 0.0f }, t));
+            const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(t, c.field->radius), Vector3Scale(east, 4.0f)));
+            const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.02f);
+            if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+            ContactPlot = c.body->plots->plotFor(ground, 0.0f, true);
+            int placed = 0;
+            for (int x = 0; x < 2; ++x) for (int y = 0; y < 2; ++y) for (int z = 0; z < 2; ++z)
+                if (ContactPlot->place(Part{ PartType::Cube, { x, y, z }, 0, (uint8_t)std::max(0, BuildMaterialForItem("stone")) }) >= 0) ++placed;
+            c.eq("eight cubes placed", placed, 8);
+            fallstrands::gTrialForce = 0;
+            Waterfalls_Reset();
+            from = c.t;
+            ++phase;
+            return false;
+        }
+        if (phase == 1) {
+            if (c.t < from + 2.0 || !WorldIdle() || Waterfalls_WindowSheets() == 0) return false;
+            ContactLook(c, 1.0f);
+            from = c.t;
+            ++phase;
+            return false;
+        }
+        if (phase == 2) {
+            if (c.t < from + 1.5) return false;
+            if (ContactBlank()) {
+                c.note("no picture (no GPU): the contact-shadow count is skipped");
+                fallstrands::gTrialForce = -1;
+                Waterfalls_Reset();
+                return true;
+            }
+            darkOff = std::min(darkOff, ContactDark(c, 1.0f, "off side_a"));
+            ContactLook(c, -1.0f);
+            from = c.t;
+            ++phase;
+            return false;
+        }
+        if (phase == 3) {
+            if (c.t < from + 1.5) return false;
+            darkOff = std::min(darkOff, ContactDark(c, -1.0f, "off side_b"));
+            c.grab("contact-shadow-off");
+            fallstrands::gTrialForce = 1;
+            Waterfalls_Reset();
+            from = c.t;
+            ++phase;
+            return false;
+        }
+        if (phase == 4) {
+            if (c.t < from + 2.0 || !WorldIdle() || Waterfalls_WindowSheets() == 0) return false;
+            sheetsOn = Waterfalls_WindowSheets();
+            ContactLook(c, 1.0f);
+            from = c.t;
+            ++phase;
+            return false;
+        }
+        if (phase == 5) {
+            if (c.t < from + 1.5) return false;
+            darkOn = std::min(darkOn, ContactDark(c, 1.0f, "on side_a"));
+            ContactLook(c, -1.0f);
+            from = c.t;
+            ++phase;
+            return false;
+        }
+        if (c.t < from + 1.5) return false;
+        darkOn = std::min(darkOn, ContactDark(c, -1.0f, "on side_b"));
+        c.grab("contact-shadow-on");
+        fallstrands::gTrialForce = -1;
+        Waterfalls_Reset();
+        c.check("a window fall is drawn with the trial on", sheetsOn >= 1, std::to_string(sheetsOn));
+        c.gt("contact shadow with the trial off", darkOff, 0.05);
+        c.gt("contact shadow with the trial on", darkOn, 0.05);
         return true;
     });
     s.step("a source with a step", 60.0, [](ScenarioCtx& c) {
