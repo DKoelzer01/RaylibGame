@@ -917,7 +917,17 @@ bool Rocket_Exit(Scene& world) {
     int xmax = 0;
     for (const auto& kv : plot->cells) xmax = std::max(xmax, kv.first.x);
     const Vector3 beside = plot->toBody({ (xmax + 3.0f) * kCellSize, 1.0f, 0.5f });
-    player.spawnOn(world, *body, body->dirToWorld(Vector3Normalize(beside)));
+    if (Station_Is(*body)) {
+        // (#6739) A station has no terrain for spawnOn's march: place at the beside point itself, in the body's
+        // pose, moving with the body (placeAt: surfaceVelocity, nearest, anchorTo, spawns). Up/forward as spawnOn.
+        const Vector3 renderFeet = (body->toWorldD(DVec3(beside)) - world.renderOrigin).toFloat();
+        player.placeAt(world, *body, renderFeet);
+        player.up = body->dirToWorld(Vector3Normalize(beside));
+        player.forward = Vector3Normalize(Vector3CrossProduct(player.up, { 1, 0, 0 }));
+        if (Vector3Length(player.forward) < 0.1f) player.forward = { 0, 0, 1 };
+    } else {
+        player.spawnOn(world, *body, body->dirToWorld(Vector3Normalize(beside)));
+    }
     SpaceSound_Play(SpaceCue::Exit);
     return true;
 }
