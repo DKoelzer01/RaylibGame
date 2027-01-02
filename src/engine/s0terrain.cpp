@@ -1175,12 +1175,12 @@ TEST(S0Terrain, UneditedBedVsMeshGroundByClass) {
                a.over1, a.n ? 100.0 * a.over1 / a.n : 0.0, a.above, a.below, a.maxDiff, a.maxLat, a.maxLon);
     };
     int totalCount = 0;
-    auto measureRect = [&](const PlanetField& f, unsigned seed, Vector3 anchor, double latDeg, double lonDeg, Agg agg[4]) {
-        printf("seed %u anchor lat %.4f lon %.4f\n", seed, latDeg, lonDeg);
-        const s0terrain::Rect rect = s0terrain::Centred(anchor, 48, 48); // nz=0: floor and nz from the ground
+    auto measureRect = [&](const PlanetField& f, unsigned seed, Vector3 anchor, Agg agg[4]) -> int {
+        (void)seed;
+        const s0terrain::Rect rect = s0terrain::Centred(anchor, 96, 96); // nz=0: floor and nz from the ground
         s0terrain::Table t;
         std::string why;
-        ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, rect, t, &why)) << why;
+        if (!s0terrain::SampleGround(f, nullptr, rect, t, &why)) { ADD_FAILURE() << why; return 0; }
         const RiverNetwork* net = f.rivers();
         int excluded = 0;
         for (int j = 0; j < t.ny; ++j)
@@ -1203,11 +1203,13 @@ TEST(S0Terrain, UneditedBedVsMeshGroundByClass) {
                 int cls = 3;
                 {
                     const RiverNetwork::NaturalScope natural;
-                    if (t.lakeUm[q] > 0) cls = 0;
-                    else if (t.river[q].widthM > 0.0f) cls = 1;
+                    float level = 0.0f, outside = 0.0f;
+                    int id = -1;
+                    if (net && net->lakeAt(d, level, outside, id) && outside < RiverNetwork::kLakeMargin) cls = 0;
                     else if (net) {
-                        const RiverNetwork::Hit hit = net->nearest(d, 20.0f);
-                        if (hit.found && hit.dist > hit.halfWidth && hit.dist <= hit.halfWidth + 10.0f) cls = 2;
+                        const RiverNetwork::Hit hit = net->nearest(d, 60.0f);
+                        if (hit.found && hit.dist <= hit.halfWidth) cls = 1;
+                        else if (hit.found && hit.halfWidth < hit.dist && hit.dist <= hit.halfWidth + 10.0f) cls = 2;
                     }
                 }
                 Agg& a = agg[cls];
@@ -1223,38 +1225,49 @@ TEST(S0Terrain, UneditedBedVsMeshGroundByClass) {
                     a.maxLon = std::atan2(d.z, d.x) * RAD2DEG;
                 }
             }
-        printf("excluded cave/void: %d\n", excluded);
+        return excluded;
     };
+    struct SeedResult { unsigned seed; Agg agg[4]; int excluded = 0; };
+    std::vector<SeedResult> results;
     for (unsigned seed : { 42u, 7u, 1234u }) {
         const PlanetField f(seed, 16000.0f, false);
-        bool haveRiver = false, haveLake = false;
-        Vector3 riverAnchor{}, lakeAnchor{};
-        double riverLat = 0.0, riverLon = 0.0, lakeLat = 0.0, lakeLon = 0.0;
-        for (double lat = -80.0; lat <= 80.0 && !(haveRiver && haveLake); lat += 3.0)
-            for (double lon = -180.0; lon <= 180.0 && !(haveRiver && haveLake); lon += 3.0) {
-                const double la = lat * DEG2RAD, lo = lon * DEG2RAD;
-                const Vector3 d{ (float)(std::cos(la) * std::cos(lo)), (float)std::sin(la), (float)(std::cos(la) * std::sin(lo)) };
-                if (!haveRiver && f.waterSourceAt(d).kind == 1) { riverAnchor = d; riverLat = lat; riverLon = lon; haveRiver = true; }
-                float level;
-                if (!haveLake && f.waterSourceAt(d).kind == 2 && f.rivers() && f.rivers()->lakeAt(d, level)) {
-                    lakeAnchor = d; lakeLat = lat; lakeLon = lon; haveLake = true;
-                }
-            }
-        Agg agg[4];
-        if (haveRiver) measureRect(f, seed, riverAnchor, riverLat, riverLon, agg);
-        else printf("seed %u river anchor: no anchor\n", seed);
-        if (haveLake) measureRect(f, seed, lakeAnchor, lakeLat, lakeLon, agg);
-        else printf("seed %u lake anchor: no anchor\n", seed);
-        for (int cls = 0; cls < 4; ++cls) printAgg(seed, agg[cls], cls);
+        const RiverNetwork* net = f.rivers();
+        ASSERT_TRUE(net);
+        std::vector<Vector3> dirs; std::vector<float> levels;
+        net->longestPath(5.0f, dirs, levels);
+        ASSERT_GE(dirs.size(), 3u);
+        SeedResult r; r.seed = seed;
+        r.excluded += measureRect(f, seed, dirs[dirs.size() / 6], r.agg);
+        r.excluded += measureRect(f, seed, dirs[dirs.size() / 2], r.agg);
+        r.excluded += measureRect(f, seed, dirs[5 * dirs.size() / 6], r.agg);
+        bool found = false; Vector3 lakeDir{}; int bestCells = -1;
+        for (int id = 0; id < net->lakeCount(); ++id) {
+            const RiverNetwork::LakeInfo& info = net->lakeInfo(id);
+            if (info.cells > bestCells) { bestCells = info.cells; lakeDir = info.dir; found = true; }
+        }
+        ASSERT_TRUE(found);
+        r.excluded += measureRect(f, seed, lakeDir, r.agg);
+        results.push_back(r);
     }
-    { // Seed 9u: the single named spot, 48x48.
+    { // Seed 9u: the single named spot, 96x96.
         const PlanetField f(9u, 16000.0f, false);
         const double lat = -74.6565, lon = -37.3872;
         const double la = lat * DEG2RAD, lo = lon * DEG2RAD;
         const Vector3 d{ (float)(std::cos(la) * std::cos(lo)), (float)std::sin(la), (float)(std::cos(la) * std::sin(lo)) };
-        Agg agg[4];
-        measureRect(f, 9u, d, lat, lon, agg);
-        for (int cls = 0; cls < 4; ++cls) printAgg(9u, agg[cls], cls);
+        SeedResult r; r.seed = 9u;
+        r.excluded += measureRect(f, 9u, d, r.agg);
+        results.push_back(r);
+    }
+    for (const SeedResult& r : results)
+        for (int cls = 0; cls < 4; ++cls) printAgg(r.seed, r.agg[cls], cls);
+    for (const SeedResult& r : results)
+        printf("seed %u excluded cave/void: %d\n", r.seed, r.excluded);
+    for (const SeedResult& r : results) {
+        if (r.seed == 42u || r.seed == 7u || r.seed == 1234u) {
+            EXPECT_GE(r.agg[1].n, 200);
+            EXPECT_GE(r.agg[2].n, 200);
+            for (int c = 1; c <= 2; ++c) EXPECT_LE(r.agg[c].over05 * 100, r.agg[c].n);
+        }
     }
     EXPECT_GE(totalCount, 1);
 }
