@@ -6119,6 +6119,7 @@ void Factory::LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines) 
     std::string tag, w;
     std::vector<std::string> rest;
     std::set<std::tuple<uint64_t, uint32_t, int>> seenDrives; // (#3815) the first "s" line for a part in this call replaces what an earlier load left
+    std::set<std::tuple<uint64_t, uint32_t, int>> seenBelts, seenTubes; // (#7016) same for "b"/"t": a reload before the first layout replaces, not doubles
     for (const std::string& line : lines) {
         size_t at = 0;
         auto word = [&](std::string& out) {
@@ -6140,11 +6141,12 @@ void Factory::LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines) 
         while (word(w)) { if (const char* now = RetiredItem(w); *now) w = now; rest.push_back(w); } // #1090: item ids only match it
         if (tag == "w") RotationSources_LoadLine(bodyId, plot, part, rest); // (#6429)
         else if (tag == "n") RotationSources_LoadNearLine(bodyId, plot, part, rest); // (#6489)
-        else if (tag == "b") { auto& b = pendingBelts[{ bodyId, plot, part }]; b.insert(b.end(), rest.begin(), rest.end()); } // (#1735 PR 3) a belt's items (part = its run id), lines in order
+        else if (tag == "b") { auto& b = pendingBelts[{ bodyId, plot, part }]; if (seenBelts.insert({ bodyId, plot, part }).second) b = rest; else b.insert(b.end(), rest.begin(), rest.end()); } // (#1735 PR 3) a belt's items (part = its run id), lines in order; (#7016) first line in this call replaces what an earlier load left
         else if (tag == "t") { // (#1695) a tube's cursors and items (part = its run id), lines in order
             if (rest.size() < 2) continue;
             auto& t = pendingTubes[{ bodyId, plot, part }];
-            t.insert(t.end(), rest.begin() + (t.empty() ? 0 : 2), rest.end());
+            if (seenTubes.insert({ bodyId, plot, part }).second) t = rest; // (#7016) first line in this call replaces (cursors included), not appends
+            else t.insert(t.end(), rest.begin() + 2, rest.end()); // every "t" line repeats the two cursors, so later lines skip them
         }
         else if (tag == "d") { if (rest.size() >= 2) depositLeft[{ bodyId, strtoull(rest[0].c_str(), nullptr, 10) }] = strtoll(rest[1].c_str(), nullptr, 10); } // (#2071) a deposit's units left
         else if (tag == "s") { // storage drive contents, name/count pairs, lines in order; a reload before the layout replaces, not doubles
@@ -14251,6 +14253,51 @@ TEST(Factory, StorageDriveReloadBeforeLayoutDoesNotDouble) { // (#3815) the same
     PlotSim& ps = *FindPlot(9, 7);
     ASSERT_EQ(ps.driveContents.count(2), 1u);
     EXPECT_EQ(ps.driveContents[2].contents[stone], 3);
+    MbReset();
+}
+TEST(Factory, BeltReloadBeforeLayoutDoesNotDouble) { // (#7016) the same "b" lines loaded twice before the layout: one item, not two
+    LoadRecipes();
+    MbReset();
+    Factory::LoadSaved(9, { "b 7 1 stone 16" }); // gap 16: a doubled copy would pass the minimum-gap check, so the count below really tests the replace
+    Factory::LoadSaved(9, { "b 7 1 stone 16" }); // promote again before the first layout: replaces, not appends
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.belts.size(), 1u);
+    EXPECT_EQ(OnBelts(ps), 1);
+    EXPECT_EQ(ps.belts[0].items[0].item, tables.item("stone"));
+    MbReset();
+}
+TEST(Factory, BeltReloadWithinOneCallStillAddsUp) { // (#7016) two "b" lines for one run in a single call both land
+    LoadRecipes();
+    MbReset();
+    Factory::LoadSaved(9, { "b 7 1 stone 10", "b 7 1 dirt 16" });
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    EXPECT_EQ(OnBelts(ps), 2);
+    MbReset();
+}
+TEST(Factory, TubeReloadBeforeLayoutDoesNotDouble) { // (#7016) one call with two "t" lines for one run, loaded twice before the layout: two packets, first line's cursors
+    LoadRecipes();
+    MbReset();
+    const std::vector<std::string> call = { "t 7 1 1 2 stone 40 -1", "t 7 1 9 9 dirt 32 -1" }; // gaps small enough that a doubled copy would still fit the run; second line's cursors must be skipped, not loaded
+    Factory::LoadSaved(9, call);
+    Factory::LoadSaved(9, call); // promote again before the first layout: the first line replaces, the second still adds up
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kTube1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    EXPECT_EQ(InTubes(ps), 2);
+    EXPECT_EQ(ps.tubes[0].rr, 1);
+    EXPECT_EQ(ps.tubeSrcRR[0], 2);
+    MbReset();
+}
+TEST(Factory, TubeReloadWithinOneCallStillAddsUp) { // (#7016) two "t" lines for one run in a single call: cursors once, both packets
+    LoadRecipes();
+    MbReset();
+    Factory::LoadSaved(9, { "t 7 1 1 2 stone 100 -1", "t 7 1 9 9 dirt 90 -1" }); // second line's cursors must be skipped, not loaded
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kTube1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    EXPECT_EQ(InTubes(ps), 2);
+    EXPECT_EQ(ps.tubes[0].rr, 1);
+    EXPECT_EQ(ps.tubeSrcRR[0], 2);
     MbReset();
 }
 TEST(Factory, StorageDriveOverCapacityRefundsOneEntryPerItem) { // (#3815) a damaged huge count: one refund entry, clamped, no per-unit loop
