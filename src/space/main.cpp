@@ -6733,7 +6733,7 @@ int main(int argc, char** argv)
                         else {
                             const Vector3 up = Vector3Normalize(spring);
                             printf("bench: spring: nearest %.1f km from the start (%s, %.0f m up)\n", best / 1000.0f, BiomeName(pf->biomeAt(up, pf->elevation(up))), pf->elevation(up));
-                            player.spawnOn(world, *p, up);
+                            player.spawnOn(world, *p, p->dirToWorld(up)); // up from spring is body-local (#7017)
                             player.flyMode = true;
                             springPhase = 1; springT0 = GetTime();
                         }
@@ -7886,7 +7886,7 @@ int main(int argc, char** argv)
                         else {
                             // The water is simulated around the player: go there first (the river can be km from the start).
                             caveRiverDir = wdir; caveLevel = level; caveDist = best;
-                            player.spawnOn(world, *p, Vector3Normalize(Vector3Add(wdir, Vector3Scale(t1, 30.0f / pf->radius))));
+                            player.spawnOn(world, *p, p->dirToWorld(Vector3Normalize(Vector3Add(wdir, Vector3Scale(t1, 30.0f / pf->radius))))); // wdir is body-local (#7017)
                             caveWaterPhase = 1; caveWaterT0 = GetTime();
                         }
                     } else if (caveWaterPhase == 1) {
@@ -11108,7 +11108,7 @@ int main(int argc, char** argv)
                     // few frames have settled the player on the ground.
                     Planetoid* start = dynamic_cast<Planetoid*>(world.objects[0].get());
                     // First idle frame: the place has loaded; set the player on it and let gravity back on.
-                    if (++walkSettleFrames == 1) { player.spawnOn(world, *start, walkPickDir); player.flyMode = false; }
+                    if (++walkSettleFrames == 1) { player.spawnOn(world, *start, start->dirToWorld(walkPickDir)); player.flyMode = false; } // walkPickDir is body-local (#7017)
                     if (walkSettleFrames >= 30) {
                         walkLegReady = true; player.autoWalk = true;
                         walkLegStart = GetTime(); walkLegPath = walkPath; walkLast = start->toLocalD(player.position);
@@ -11276,7 +11276,7 @@ int main(int argc, char** argv)
                             }
                             // Hover (fly mode) while the place loads: walking on half-loaded ground fell through it.
                             walkPickDir = pick;
-                            player.spawnOn(world, *start, pick);
+                            player.spawnOn(world, *start, start->dirToWorld(pick)); // pick is body-local (#7017)
                             player.flyMode = true; walkLegJumps = 0; walkLegDied = false;
                             survival.health = 100.0f; survival.dead = false; // a death on the last leg: back to life here
                             player.autoWalk = false; walkLegReady = false; walkSettleFrames = 0;
