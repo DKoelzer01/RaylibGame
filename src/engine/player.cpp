@@ -871,7 +871,16 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
     for (auto& obj : world.objects) {
         auto* other = dynamic_cast<Planetoid*>(obj.get());
         if (!other || other == &p || other->flat || (other->vehicle && !other->freeFall && !other->contraption)) continue; // not a flying rocket (as frames.cpp); (#3839) a moving contraption is solid
-        if (Vector3Distance(mid, other->position) > other->radius * other->scale + 0.5f * height + radius) continue;
+        if (other->freeFall) { // a riding station's voxel sphere is mostly empty: reach is by plot bounds, not radius
+            bool inReach = false;
+            if (other->plots)
+                for (auto& pl : other->plots->plots) {
+                    Vector3 centre; float radius;
+                    if (!pl->bounds(centre, radius)) continue;
+                    if (Vector3Distance(mid, other->toWorldD(DVec3(pl->toBody(centre))).toFloat()) <= radius * other->scale + 0.5f * height + radius) { inReach = true; break; }
+                }
+            if (!inReach) continue;
+        } else if (Vector3Distance(mid, other->position) > other->radius * other->scale + 0.5f * height + radius) continue;
         onGround = collideBody(*other, offsets, kSamples, feet, ContactFrameVelocity(*other, p, mid, collideFrameVel), pushBudget, nullptr, world.renderOrigin) || onGround;
     }
     if (p.plots) {
@@ -1067,6 +1076,8 @@ void Player::CacheNetState(const Scene& world) {
     netCached = false;
     Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
     if (!b) return;
+    if (b->freeFall && b->vehicle) // clients have no station bodies: name a planet instead (applyNetState fails on an unknown netId)
+        if (Planetoid* fallback = NearestPlanetoid(const_cast<Scene&>(world), (position - world.renderOrigin).toFloat())) b = fallback;
     const Quaternion toLocal = QuaternionInvert(b->rotationQuat()); // (dirToLocal normalizes: a speed needs the rotation)
     const Vector3 rel = (grounded || fxActive) ? velocity : Vector3Subtract(velocity, b->surfaceVelocity((position - world.renderOrigin).toFloat())); // (#1855 M3) the frame path flies against the ground already
     netCache.body = b->netId;
@@ -1099,6 +1110,8 @@ bool Player::netState(const Scene& world, NetState& s) const {
     if (!netCached || netCacheSpawns != spawns) { // never stepped since a spawn: as it stands now
         Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
         if (!b) return false;
+        if (b->freeFall && b->vehicle) // clients have no station bodies: name a planet instead (applyNetState fails on an unknown netId)
+            if (Planetoid* fallback = NearestPlanetoid(const_cast<Scene&>(world), (position - world.renderOrigin).toFloat())) b = fallback;
         const Vector3 rel = (grounded || fxActive) ? velocity : Vector3Subtract(velocity, b->surfaceVelocity((position - world.renderOrigin).toFloat())); // (M3)
         s.body = b->netId;
         // (#856) The anchor's body-local feet, not the world position: a player spawned and not stepped yet (a server's
@@ -1357,6 +1370,26 @@ TEST(PlayerContact, OtherBodyMotionIsInThePlayersTerms) {
     EXPECT_LT(Vector3Distance(rel, Vector3{ 0, 0.5f, 1.0f }), 1e-3f) << rel.x << " " << rel.y << " " << rel.z;
     const Vector3 world = ContactFrameVelocity(b, a, at, a.surfaceVelocity(at)); // world-frame (airborne, frames off)
     EXPECT_LT(Vector3Distance(world, b.surfaceVelocity(at)), 1e-3f);
+}
+
+TEST_F(PlayerNetTest, RidingStationNetStateNamesThePlanet) {
+    auto station = std::make_unique<Planetoid>("station", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    station->freeFall = true; station->vehicle = true; station->netId = 0x1000000000000002ull;
+    Planetoid* planet = body.get();
+    Planetoid* stationPtr = station.get();
+    world.objects.clear();
+    world.objects.push_back(std::move(body));
+    world.objects.push_back(std::move(station));
+    Player p;
+    p.position = planet->toWorldD(DVec3{ 1200.25, 59950.5, -640.125 });
+    p.nearest = stationPtr;
+    p.velocity = { 1.5f, -3.0f, 0.25f };
+    p.grounded = false;
+    Player::NetState s;
+    ASSERT_TRUE(p.netState(world, s));
+    EXPECT_EQ(s.body, planet->netId);
+    EXPECT_LT((s.local - DVec3{ 1200.25, 59950.5, -640.125 }).length(), 1e-6);
+    world.objects.clear();
 }
 
 TEST_F(PlayerNetTest, UnknownBodyIsRefused) {
