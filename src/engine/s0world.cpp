@@ -3589,7 +3589,7 @@ TEST(S0World, ASaveBesideABuildDoesNotWaitForTheSwap) {
 }
 
 // (#5655) In the game a late build does not stop the water: it runs on past the swap tick, and holds only while the player is
-// past the old window's edge.
+// outside the old window's rect.
 TEST(S0World, ALateBuildHoldsTheWaterOnlyAtTheEdge) {
     HomeBody ta;
     Planetoid& a = ta.p;
@@ -3606,8 +3606,8 @@ TEST(S0World, ALateBuildHoldsTheWaterOnlyAtTheEdge) {
     EXPECT_TRUE(w.site()->building());
     EXPECT_EQ(w.view().now->tick, 60) << "past the swap tick";
     EXPECT_EQ(w.behind(), 0u);
-    for (int t = 0; t < 10; ++t) Lockstep(w, a, Player(kMid + 30)); // the building window does not freeze the position
-    EXPECT_EQ(w.view().now->tick, 60) << "held at the edge";
+    for (int t = 0; t < 10; ++t) Lockstep(w, a, Player(kMid + 34)); // outside the old window (ends kMid+32), inside the pending one's inset
+    EXPECT_EQ(w.view().now->tick, 60) << "held outside the window";
     EXPECT_GT(w.behind(), 0u);
     for (int t = 0; t < 10; ++t) Lockstep(w, a, Player(kMid + 20));
     EXPECT_EQ(w.view().now->tick, 70);

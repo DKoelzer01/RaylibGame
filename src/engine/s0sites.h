@@ -41,7 +41,8 @@
 // mouth under the simulated water) is REFUSED: not simulated, what it held stays in the store, and the lake and the mass
 // stand. It opens when the floor beside it goes below its roof. (Simulated, it would swallow the lake: its floor cannot
 // rise to meet the surface.) A mouth dug at run time stays shut in the window until the next build, which refuses or opens it.
-// Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
+// covers() is the inset only: past it, but still in the window's rect, the kept window still ticks and answers while the next
+// one builds (#6865). Only leaving the rect (fast travel) makes the caller use the old water everywhere.
 // Saving (SaveSite, below): the water and bed of the columns that DIFFER from what their first visit generated, the ledger, and
 // which columns were visited (#6244). "Differs" is EXACT, with no tolerance: a column is left out only if its water in integer um
 // equals the generated level over the bed, its bed is the source's as the solver snaps it, it is no river column, the terrain
@@ -155,7 +156,8 @@ struct Config {
     int layers = 64;                      // cells up from the region's floor, 1 m each
     int window = 256;                     // columns a side, a multiple of 16
     int moveAt = 32;                      // the window moves when the player is this far from its centre (either axis). covers()
-                                          // ends 96 m out: 64 m to build in, 10.7 s at a walk (6 m/s), 5.3 s at a run
+                                          // ends 96 m out: 64 m to build in, 10.7 s at a walk (6 m/s), 5.3 s at a run. Past the inset
+                                          // but in the rect, the kept window still ticks and answers (#6865)
     int sampleThreads = 0;                // threads that sample a window's ground; 0: half the job pool, at most 8. No
                                           // job system: 1. The window is the same whatever the number
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
@@ -274,7 +276,8 @@ public:
     void update(int px, int py);
     bool tick(); // one 25 ms tick of the window (NetRole::Offline only); none while overdue(). Returns whether it ran
     // The window is past its swap tick, the new one is not in (update() swaps a built one) and the window must wait for it:
-    // the player of the last update() is past its edge (covers) and not past the new one's too. With Config::pinSwap: always.
+    // the player of the last update() is outside the window's rect itself (not merely past its inset) and not past the new
+    // one's too. With Config::pinSwap: always.
     bool overdue() const;
     // swe::Hybrid::receiveDrop over region columns [i0, i1] x [j0, j1]. -1, nothing done: a column is not loaded, or a
     // window on its way is ready to swap (with Config::pinSwap: has reached its swap tick), or a move waits for earlier drops to land (try again). The window does not

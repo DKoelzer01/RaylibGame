@@ -5799,7 +5799,7 @@ TEST(S0Sites, ALateBuildDoesNotStopTheWater) {
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
 }
 
-// (#5655) A late build's window holds only while the player is past its edge; not for a build the player has left too.
+// (#5655) A late build's window holds only while the player is outside its rect; not for a build the player has left too.
 TEST(S0Sites, ALateBuildHoldsOnlyAtTheEdge) {
     Config c = Small();
     c.swapTicks = 40;
@@ -5810,8 +5810,8 @@ TEST(S0Sites, ALateBuildHoldsOnlyAtTheEdge) {
     src->hold = true;
     s.update(130, 100);
     ASSERT_TRUE(s.building());
-    ASSERT_FALSE(s.covers(140, 100)) << "past the old window's edge, inside the new one";
-    for (int t = 0; t < 100; ++t) { s.update(140, 100); s.tick(); }
+    ASSERT_FALSE(s.covers(146, 100)) << "outside the old window (80..143), inside the new one's inset (104..151)";
+    for (int t = 0; t < 100; ++t) { s.update(146, 100); s.tick(); }
     EXPECT_TRUE(s.overdue());
     EXPECT_EQ(s.window()->tickNo(), 40) << "the edge does not count before the swap tick";
     s.update(130, 100); // back inside
