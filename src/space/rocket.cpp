@@ -12,6 +12,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "buildtool.h"
 #include "gameui.h"
 #include "menus.h" // (#6734) settings.hudPos[kHudHotbar] for the info block's clearance
+#include "hotbar.h" // kHotbarSlots, for the hotbar rect the info block clears
 #include "inventory.h"
 #include "audio.h"
 #include "spacesounds.h"
@@ -1344,6 +1345,36 @@ std::vector<std::string> OrbitInfoLines(const std::vector<std::string>& parts, f
     if (!cur.empty()) lines.push_back(cur);
     return lines;
 }
+
+// pure: lift the block 2 px above the highest intersecting obstacle, then re-check both the hotbar and the vitals
+// at the new y, repeating until clear; drop 2 px below the lowest intersecting obstacle only when lifting would
+// take the block off the top of the screen. Applies to one line as well as 2+.
+int OrbitInfoTop(int prefY, int lineCount, int step, int fs, float lineW, Rectangle hotbar, bool showHotbar, Rectangle vitals, bool showVitals, int screenH) {
+    const int blockHeight = (lineCount - 1) * step + fs;
+    const float blockX = 20.0f; // the draw loop's left margin
+    int y = prefY;
+    while (true) {
+        float minTop = 0.0f, maxBottom = 0.0f;
+        bool hit = false;
+        auto consider = [&](Rectangle r, bool show) {
+            if (!show || r.width <= 0.0f) return;
+            const bool xOverlap = blockX < r.x + r.width && r.x < blockX + lineW;
+            const bool yOverlap = (float)y < r.y + r.height && r.y < (float)y + blockHeight;
+            if (!xOverlap || !yOverlap) return;
+            if (!hit || r.y < minTop) minTop = r.y;
+            if (!hit || r.y + r.height > maxBottom) maxBottom = r.y + r.height;
+            hit = true;
+        };
+        consider(hotbar, showHotbar);
+        consider(vitals, showVitals);
+        if (!hit) return y;
+        const int above = (int)minTop - 2 - blockHeight;
+        if (above >= 0) { y = above; continue; }
+        const int below = (int)maxBottom + 2;
+        const int maxY = std::max(0, screenH - blockHeight);
+        return std::min(std::max(below, 0), maxY);
+    }
+}
 // The orbit map (M): the orbit in its own plane around the dominant body, drawn from its elements.
 static void DrawOrbitMap(Scene& world) {
     FlightState& fs = Flight();
@@ -1501,12 +1532,16 @@ static void DrawOrbitMap(Scene& world) {
     // wrapped, lift the block above the hotbar so no line crosses it.
     const int fontSize = 20;
     const auto lines = OrbitInfoLines(parts, (float)GetScreenWidth() - 40.0f, [fontSize](const std::string& s) { return (float)MeasureText(s.c_str(), fontSize); });
-    int y = GetScreenHeight() - 70 - (int)(lines.size() - 1) * (fontSize + 2);
-    if (lines.size() > 1 && settings.showHotbar) {
-        const float top = settings.hudPos[kHudHotbar][1] * GetScreenHeight() - (64.0f * GameUI_HudScale()) * 0.5f;
-        const int bottom = y + (int)(lines.size() - 1) * (fontSize + 2) + fontSize;
-        if (bottom > (int)top - 2) y = (int)top - 2 - (int)(lines.size() - 1) * (fontSize + 2) - fontSize;
-    }
+    const float scale = GameUI_HudScale();
+    const int size = (int)(64 * scale);
+    const int width = kHotbarSlots * size + (kHotbarSlots - 1) * (int)(6 * scale);
+    const Rectangle hotbar{settings.hudPos[kHudHotbar][0] * GetScreenWidth() - width * 0.5f,
+                           settings.hudPos[kHudHotbar][1] * GetScreenHeight() - size * 0.5f,
+                           (float)width, (float)size};
+    const Rectangle vitals{settings.hudPos[kHudVitals][0] * GetScreenWidth(), settings.hudPos[kHudVitals][1] * GetScreenHeight(), 260.0f * GameUI_HudScale(), 110.0f * GameUI_HudScale()};
+    float lineW = 0.0f;
+    for (const auto& l : lines) lineW = std::max(lineW, (float)MeasureText(l.c_str(), fontSize));
+    int y = OrbitInfoTop(GetScreenHeight() - 70 - (int)(lines.size() - 1) * (fontSize + 2), (int)lines.size(), fontSize + 2, fontSize, lineW, hotbar, settings.showHotbar, vitals, settings.showVitals, GetScreenHeight());
     for (size_t i = 0; i < lines.size(); ++i) DrawText(lines[i].c_str(), 20, y + (int)i * (fontSize + 2), fontSize, RAYWHITE);
 }
 
@@ -1919,6 +1954,18 @@ TEST(OrbitInfoWrap, PlannedBurnAndTOFWrapAt960) {
     EXPECT_NE(lines[1].find("planned burn"), std::string::npos);
     EXPECT_NE(lines[1].find("TOF"), std::string::npos);
     EXPECT_EQ(OrbitInfoLines({"MAP (M)   Earth   warp 1x (, .)   20 C", "PgUp/PgDn: plan a burn"}, 1880.0f, measure).size(), 1u);
+}
+
+TEST(OrbitInfoY, SingleLineClearsHotbarAndVitalsAt960And1920) {
+    const Rectangle hotbar960{276.5f, 483.2f, 407.0f, 38.0f};
+    const Rectangle vitals960{10.0f, 444.0f, 156.0f, 66.0f};
+    EXPECT_EQ(OrbitInfoTop(470, 1, 22, 20, 920.0f, hotbar960, true, vitals960, true, 540), 422);
+    EXPECT_EQ(OrbitInfoTop(448, 2, 22, 20, 920.0f, hotbar960, true, vitals960, true, 540), 400);
+    const Rectangle hotbar1920{756.5f, 972.8f, 694.0f, 64.0f};
+    const Rectangle vitals1920{20.0f, 888.77f, 260.0f, 110.0f};
+    EXPECT_EQ(OrbitInfoTop(1010, 1, 22, 20, 976.0f, hotbar1920, true, vitals1920, true, 1080), 866);
+    EXPECT_EQ(OrbitInfoTop(1010, 2, 22, 20, 976.0f, hotbar1920, true, vitals1920, true, 1080), 844);
+    EXPECT_EQ(OrbitInfoTop(470, 1, 22, 20, 920.0f, hotbar960, false, vitals960, false, 540), 470);
 }
 
 TEST(RocketLaunch, OnlyOneLaunchDecisionPerStep) {

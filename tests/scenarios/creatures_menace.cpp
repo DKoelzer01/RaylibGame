@@ -6,15 +6,29 @@
 #include "creatures.h"
 #include "player.h"
 #include "survival.h"
+#include "projectiles.h"
+#include "ranged.h"
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
 #include <string>
 
 namespace {
-struct St { uint64_t net = 0; double warnAt = -1.0, hitAt = -1.0, homeAt = -1.0, noiseAt = 0.0; float health0 = 100.0f; double lastHit = -1e9; float hit0 = 0.0f, fall0 = 0.0f, prev = 100.0f; } S;
+struct St { uint64_t net = 0; double warnAt = -1.0, hitAt = -1.0, homeAt = -1.0, noiseAt = 0.0; float health0 = 100.0f; double lastHit = -1e9; float hit0 = 0.0f, fall0 = 0.0f, prev = 100.0f; bool farFired = false, shotFired = false; double farAt = -1.0; float menaceBase = 0.0f; } S;
 
 Vector3 FeetLocal(ScenarioCtx& c) { return c.body->toLocal((player.position - c.world.renderOrigin).toFloat()); }
+
+void FireShot(ScenarioCtx& c, Vector3 pos) {
+    ProjSpawn s;
+    s.body = c.body->netId;
+    s.pos = DVec3(pos);
+    s.vel = Vector3Scale(Vector3Normalize(pos), 20.0f);
+    s.kind = ProjKind::Stone;
+    s.owner = 0;
+    s.listener = 2;
+    s.launcher = "menace_test_gun";
+    Ranged_Spawn(s);
+}
 std::string MoodNow() { const int i = Animals_FindNet(S.net); return i < 0 ? "gone" : Animals_MoodName(i); }
 
 // (#3690 diagnostics) Who is round the player: each animal's species, distance, mood, and whether it is the test's lurker.
@@ -58,6 +72,37 @@ SCENARIO("creatures/menace") {
         player.posture = Player::Posture::Crouch;
         survival.health = 100.0f;
         return true;
+    });
+    s.step("a gunshot 60 m off: menace stays down", 12.0, [](ScenarioCtx& c) {
+        if (!S.farFired) {
+            if (Animals_MenaceLevel(0, Animals_Clock()) >= 1.0f) return false;
+            const int i = Animals_FindNet(S.net);
+            if (i < 0) { c.fail("the lurker is gone"); return true; }
+            const Vector3 far = Vector3Add(Animals_Position(i), Vector3Scale(Vector3Normalize(Vector3Subtract(Animals_Position(i), FeetLocal(c))), 60.0f));
+            FireShot(c, far);
+            S.farFired = true; S.farAt = c.t;
+            return false;
+        }
+        if (c.t - S.farAt < 1.0) return false;
+        c.check("menace stays down", Animals_MenaceLevel(0, Animals_Clock()) < 1.0f);
+        return true;
+    });
+    s.step("one gunshot near: menace rises by 15", 5.0, [](ScenarioCtx& c) {
+        if (!S.shotFired) {
+            const int i = Animals_FindNet(S.net);
+            if (i < 0) { c.fail("the lurker is gone"); return true; }
+            if (Vector3Distance(Animals_Position(i), FeetLocal(c)) > 48.0f) { c.fail("the lurker is beyond 48 m"); return true; }
+            S.menaceBase = Animals_MenaceLevel(0, Animals_Clock());
+            FireShot(c, FeetLocal(c));
+            S.shotFired = true;
+            return false;
+        }
+        if (Animals_MenaceLevel(0, Animals_Clock()) >= S.menaceBase + 14.0f) {
+            c.near("one gunshot raises menace by 15", Animals_MenaceLevel(0, Animals_Clock()) - S.menaceBase, 15.0f, 1.5f);
+            return true;
+        }
+        c.waitingFor("menace to rise");
+        return false;
     });
     s.step("a dig: it warns before it strikes", 15.0, [](ScenarioCtx& c) {
         player.posture = Player::Posture::Crouch;

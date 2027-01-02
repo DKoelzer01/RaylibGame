@@ -292,6 +292,7 @@ float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, c
     return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
 }
 int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn) { return std::max(stats.heat, Armour_Totals(worn).heat); }
+bool Survival_VacuumRated(const SuitStats& stats, const ArmourWorn& worn) { return stats.vacuum || Armour_Totals(worn).vacuum; }
 float Survival_ColdShare(const SuitStats& stats, const ArmourWorn& worn) { // (#3668) the smaller of the suit's share and worn armour's capped coldShare (floor 0.5, never immunity)
     return std::min(stats.cold, Armour_Totals(worn).coldShare);
 }
@@ -351,7 +352,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         survival.breathable = atm.enabled && Vector3Distance(pr, atm.centre) < atm.radius + survival.breathableAltitude && !IsUnderwater(world, head) && !survival.inGas;
         // Vacuum (outside the air): a suit not rated for it holds 60 s, then it hurts (4 a second).
         survival.inVacuum = !(atm.enabled && Vector3Distance(pr, atm.centre) < atm.radius + survival.breathableAltitude);
-        if (survival.inVacuum && !stats.vacuum) { survival.vacuumTime += dt; if (survival.vacuumTime > 60.0f) { survival.health -= 4.0f * std::min(dt, survival.vacuumTime - 60.0f); survival.lastHarm = "vacuum"; } }
+        if (survival.inVacuum && !Survival_VacuumRated(stats, survival.worn)) { survival.vacuumTime += dt; if (survival.vacuumTime > 60.0f) { survival.health -= 4.0f * std::min(dt, survival.vacuumTime - 60.0f); survival.lastHarm = "vacuum"; } }
         else survival.vacuumTime = 0.0f;
         if ((local && Rocket_Boarded())) { survival.vacuumTime = 0.0f; survival.inVacuum = false; } // inside a pressurised hull, out of air
         // (#1275) In a sealed room of a station: air to breathe and no vacuum clock. A wall missing or destroyed makes it no room.
@@ -525,7 +526,7 @@ void Survival_DrawHUD() {
     else if (survival.inGas) DrawText("TOXIC GAS", tx, y + (int)(2 * s), fs, Fade({ 170, 220, 80, 255 }, 0.9f));
     else if (survival.breathable && showO2) DrawText("BREATHABLE AIR", tx, y + (int)(2 * s), fs, Fade(SKYBLUE, 0.7f));
     else if (survival.inVacuum) {
-        if (Suit_Stats().vacuum) DrawText("VACUUM: suit rated", tx, y + (int)(2 * s), fs, Fade(SKYBLUE, 0.7f));
+        if (Survival_VacuumRated(Survival_HudSuit(), survival.worn)) DrawText("VACUUM: suit rated", tx, y + (int)(2 * s), fs, Fade(SKYBLUE, 0.7f));
         else { const bool flash = survival.vacuumTime > 50.0f && fmodf((float)GetTime(), 0.6f) < 0.3f; DrawText(survival.vacuumTime < 60.0f ? TextFormat("VACUUM: suit not rated, %.0f s", 60.0f - survival.vacuumTime) : "VACUUM: suit failing - get to air or a cockpit", tx, y + (int)(2 * s), fs, flash ? RED : ORANGE); }
     }
     if (survival.dead) {

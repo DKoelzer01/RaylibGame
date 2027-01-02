@@ -21,7 +21,7 @@ for a in "$@"; do case "$a" in
     --test-precision) exit 0 ;;
     --test-*)       echo "bench: fake $a -> PASS"; exit 0 ;;
 esac; done
-exit 0
+exit "${FAKE_BENCH_RC:-0}"
 EOF
 chmod +x "$tmp/fake.exe"
 EXE="$tmp/fake.exe" bash "$here/tools/regression.sh" planet --only headless > "$tmp/out" 2>&1
@@ -43,4 +43,7 @@ if [ "$rc" -ne 0 ]; then echo "ok: regression.sh exits non-zero"; else echo "NOT
 EXE="$tmp/fake.exe" bash "$here/tools/regression.sh" eroded --only local > "$tmp/out2" 2>&1; rc2=$?
 if grep -q 'no verdict' "$tmp/out2"; then echo "NOT OK: a perf-only bench got a no verdict FAIL"; fail=1; else echo "ok: perf-only benches stay verdict-free"; fi
 if [ "$rc2" -eq 0 ]; then echo "ok: eroded --only local exits 0"; else echo "NOT OK: eroded --only local exited $rc2"; fail=1; fi
+FAKE_BENCH_RC=1 EXE="$tmp/fake.exe" bash "$here/tools/regression.sh" eroded --only local > "$tmp/out3" 2>&1; rc3=$?
+if grep -q -- '--bench-walk -> FAIL (exit 1)' "$tmp/out3"; then echo "ok: silent perf bench exit 1 counts as FAIL"; else echo "NOT OK: missing --bench-walk -> FAIL (exit 1)"; fail=1; fi
+if [ "$rc3" -ne 0 ]; then echo "ok: perf bench exit 1 makes regression.sh exit non-zero"; else echo "NOT OK: perf bench exit 1 exited 0"; fail=1; fi
 exit "$fail"

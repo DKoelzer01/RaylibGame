@@ -137,7 +137,8 @@ enum class NetMsg : uint8_t {
     RecruitResult = 105, // server -> the asker (#5576): the line to show and where it was asked
     Contraption = 106,  // server -> joined clients (#3839): a lifted contraption body: its lift, progress or landing (101, 102 are other branches'; 103-105 are #5576's)
     LeyGrid = 107,      // server -> client (#6727): a body's ley grid strength in permille (0-1000) and its anchor count
-    ResearchSpend = 108, // client -> server (#5327): spend a carried item at the research table for its aspects
+    InvLayout = 108,    // both ways (#6929): a joined player's whole inventory cell layout
+    ResearchSpend = 109, // client -> server (#5327): spend a carried item at the research table for its aspects
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -688,6 +689,10 @@ struct MsgBakeWant { uint64_t hash = 0; };
 struct MsgBakeData { uint64_t hash = 0, offset = 0, total = 0; std::vector<uint8_t> bytes; };
 // (#6727) A body's ley grid: strength in permille (0-1000) and how many anchor stones link on it.
 struct MsgLeyGrid { uint64_t body = 0; uint32_t permille = 0, anchorCount = 0; };
+// (#6929) A joined player's whole inventory cell layout: Inventory::kCells, 50 grid + 10 hotbar + off-hand.
+constexpr int kNetInvCells = 61;
+constexpr size_t kNetInvItemMax = 64, kNetInvDataMax = 255;
+struct MsgInvLayout { struct Cell { std::string id; int64_t centi = 0; std::string data; }; std::vector<Cell> cells; };
 
 void NetWrite(NetWriter& w, const MsgHello& m);
 void NetWrite(NetWriter& w, const MsgWelcome& m);
@@ -831,6 +836,8 @@ bool NetRead(NetReader& r, MsgGearBench& m);
 void NetWrite(NetWriter& w, const MsgArmourOp& m); // (#3345)
 bool NetRead(NetReader& r, MsgArmourOp& m);
 void NetWrite(NetWriter& w, const MsgArmourWorn& m);
+void NetWrite(NetWriter& w, const MsgInvLayout& m); // (#6929)
+bool NetRead(NetReader& r, MsgInvLayout& m);
 void NetWrite(NetWriter& w, const MsgPickupRules& m); // (#5637)
 bool NetRead(NetReader& r, MsgArmourWorn& m);
 bool NetRead(NetReader& r, MsgPickupRules& m);

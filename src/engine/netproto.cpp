@@ -35,6 +35,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::Resync: return "resync"; // (#3699)
         case NetMsg::Contraption: return "contraption"; // (#3839)
         case NetMsg::LeyGrid: return "ley grid"; // (#6727)
+        case NetMsg::InvLayout: return "inv layout"; // (#6929)
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
         case NetMsg::ResearchSpend: return "research spend"; // (#5327)
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
@@ -756,6 +757,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Resync: { MsgResync m; return NetRead(r, m); }
         case NetMsg::Contraption: { MsgContraption m; return NetRead(r, m); } // (#3839)
         case NetMsg::LeyGrid: { MsgLeyGrid m; return NetRead(r, m); } // (#6727)
+        case NetMsg::InvLayout: { MsgInvLayout m; return NetRead(r, m); } // (#6929)
         case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
         case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
@@ -1731,7 +1733,7 @@ namespace {
 void NetWrite(NetWriter& w, const MsgMachineView& m) {
     Id(w, NetMsg::MachineView); w.varu(m.body); w.u32(m.plot); w.vari(m.part);
     const MachineView& v = m.view;
-    w.u8((uint8_t)v.status); w.vari(v.progress); w.vari(v.duration); w.vari(v.energy); w.vari(v.energyMax);
+    w.u8(v.status == MachineStatus::NoAnchor ? (uint8_t)MachineStatus::NoPower : (uint8_t)v.status); w.vari(v.progress); w.vari(v.duration); w.vari(v.energy); w.vari(v.energyMax);
     w.str(v.input.substr(0, 128)); w.str(v.output.substr(0, 128));
     WriteSlots(w, v.inSlots); WriteSlots(w, v.outSlots);
     w.boolean(v.hasFuelSlot); w.str(v.fuelSlot.first.substr(0, 64)); w.vari(v.fuelSlot.second);
@@ -2383,6 +2385,27 @@ bool NetRead(NetReader& r, MsgArmourOp& m) { const uint64_t op = r.varu(); const
 void NetWrite(NetWriter& w, const MsgArmourWorn& m) { Id(w, NetMsg::ArmourWorn); for (int i = 0; i < kNetArmourSlots; ++i) { w.str(m.item[i].substr(0, 64)); w.str(m.data[i].substr(0, 255)); } } // (#3345)
 bool NetRead(NetReader& r, MsgArmourWorn& m) { for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = r.str(64); m.data[i] = r.str(255); if (!m.item[i].empty() && !ItemData::Valid(m.data[i])) r.ok = false; } return Done(r); } // (#3345)
 
+void NetWrite(NetWriter& w, const MsgInvLayout& m) { // (#6929) a whole cell layout, both ways; empty id = empty cell
+    Id(w, NetMsg::InvLayout);
+    w.varu(m.cells.size());
+    for (const auto& c : m.cells) { w.str(c.id.substr(0, kNetInvItemMax)); w.vari(c.centi); w.str(c.data.substr(0, kNetInvDataMax)); }
+}
+bool NetRead(NetReader& r, MsgInvLayout& m) { // (#6929) exactly kNetInvCells; data cells (non-empty data) never stack, so centi is 100
+    const uint64_t n = r.varu();
+    if (n != (uint64_t)kNetInvCells) return r.ok = false;
+    m.cells.clear();
+    for (uint64_t i = 0; i < n && r.ok; ++i) {
+        MsgInvLayout::Cell c; c.id = r.str(kNetInvItemMax); c.centi = r.vari(); c.data = r.str(kNetInvDataMax);
+        if (c.id.empty() && c.centi != 0) r.ok = false;
+        if (c.centi < 0 || c.centi > 1000000000000) r.ok = false; // centi is hundredths of a unit
+        if (!c.data.empty() && c.centi != 100) r.ok = false;
+        if (!c.id.empty() && c.centi == 0) r.ok = false;
+        if (!c.id.empty() && !ItemData::Valid(c.data)) r.ok = false;
+        m.cells.push_back(std::move(c));
+    }
+    return Done(r);
+}
+
 void NetWrite(NetWriter& w, const MsgPickupRules& m) { // (#5637) an id too long to read back is left out
     Id(w, NetMsg::PickupRules);
     std::vector<const std::pair<std::string, uint32_t>*> send;
@@ -2475,6 +2498,21 @@ TEST(NetProto, LeyGridRoundTripAndPermilleCap) { // (#6727)
     MsgLeyGrid bad = good; bad.permille = 1001;
     EXPECT_FALSE(RoundTrip(bad, back));
     EXPECT_EQ(std::string(NetMsgName(NetMsg::LeyGrid)), "ley grid");
+}
+
+TEST(NetProto, InvLayoutRoundTrips) { // (#6929) 61 cells: a data cell (centi 100) and a plain stack (centi 250)
+    MsgInvLayout a; a.cells.resize(kNetInvCells);
+    a.cells[0] = { "sword", 100, "q=50" };
+    a.cells[1] = { "stone", 250, "" };
+    MsgInvLayout back; ASSERT_TRUE(RoundTrip(a, back));
+    ASSERT_EQ(back.cells.size(), a.cells.size());
+    for (size_t i = 0; i < a.cells.size(); ++i) {
+        EXPECT_EQ(back.cells[i].id, a.cells[i].id) << i;
+        EXPECT_EQ(back.cells[i].centi, a.cells[i].centi) << i;
+        EXPECT_EQ(back.cells[i].data, a.cells[i].data) << i;
+    }
+    MsgInvLayout shortLayout; shortLayout.cells.resize(60); EXPECT_FALSE(RoundTrip(shortLayout, back));
+    MsgInvLayout badData = a; badData.cells[0].centi = 200; EXPECT_FALSE(RoundTrip(badData, back));
 }
 
 TEST(NetProto, TeamStateCutKeepsUtf8) { // (#3105) a byte cut must not split a multi-byte character
@@ -3277,6 +3315,16 @@ TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
 
     a.view.stressPercent = 10000;
     EXPECT_FALSE(RoundTrip(a, b)) << "stress above what Rotation::StressPercent returns is refused";
+}
+
+TEST(NetProto, NoAnchorSendsAsNoPower) { // (#3794) NoAnchor never goes on the wire
+    MsgMachineView a, b;
+    a.body = 9; a.plot = 2; a.part = 3; a.view.valid = true; a.view.status = MachineStatus::NoAnchor;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.view.status, MachineStatus::NoPower);
+    a.view.status = MachineStatus::Working;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.view.status, MachineStatus::Working);
 }
 
 TEST(NetProto, DamageCarriesDealtTypeAndOutcome) {

@@ -277,6 +277,50 @@ namespace {
         for (const auto& [item, n] : mine) m.rules.emplace_back(item, (uint32_t)std::min(n, 1000000));
         SendMsg(c, m);
     }
+    // (#6929) The fingerprint of a cell layout: id, centi and data per cell, joined by `|` (the layout is sent only when it changes).
+    std::string InvLayoutKey(const Inventory& inv) {
+        std::string key;
+        for (const InvSlot& s : inv.grid()) {
+            if (!key.empty()) key += '|';
+            key += s.id; key += ':'; key += std::to_string(s.centi); key += ':'; key += s.data;
+        }
+        return key;
+    }
+    MsgInvLayout InvLayoutOf(const Inventory& inv) {
+        MsgInvLayout m;
+        for (const InvSlot& s : inv.grid()) m.cells.push_back({ s.id, s.centi, s.data });
+        return m;
+    }
+    // (#6929) heat/freshness follow the (id, data) key, not the cell: aggregate the old grid by key, then write the
+    // message cells, taking heat (amount-weighted) and freshLeft from the key's aggregate.
+    void ApplyInvLayout(Inventory& inv, const MsgInvLayout& m) {
+        const std::vector<InvSlot> old = inv.grid(); // snapshot before writing
+        struct Agg { int64_t total = 0; double heatSum = 0.0; int64_t fresh = -1; }; // fresh folded with MixFresh in old-cell order
+        std::map<std::pair<std::string, std::string>, Agg> byKey;
+        for (const InvSlot& s : old) {
+            if (s.empty()) continue;
+            Agg& a = byKey[{ s.id, s.data }];
+            a.total += s.centi;
+            a.heatSum += (double)s.centi * (double)s.heat;
+            a.fresh = MixFresh(a.total - s.centi, a.fresh, s.centi, s.freshLeft); // fold in old-cell order
+        }
+        auto& g = inv.grid();
+        for (size_t i = 0; i < m.cells.size() && i < g.size(); ++i) {
+            g[i].id = m.cells[i].id; g[i].centi = m.cells[i].centi; g[i].data = m.cells[i].data;
+            if (m.cells[i].id.empty()) { g[i].centi = 0; g[i].heat = 0.0f; g[i].freshLeft = -1; continue; }
+            auto it = byKey.find({ m.cells[i].id, m.cells[i].data });
+            if (it == byKey.end() || it->second.total <= 0) { g[i].heat = 0.0f; g[i].freshLeft = -1; }
+            else { g[i].heat = (float)(it->second.heatSum / (double)it->second.total); g[i].freshLeft = it->second.fresh; }
+        }
+    }
+    void SyncInvLayout(NetClient& c) {
+        if (c.hasPendingLayout) return;
+        if (c.state != NetClient::State::Joined || !c.inventory) return;
+        const std::string key = InvLayoutKey(*c.inventory);
+        if (key == c.layoutSent || GetTime() - c.layoutSentAt < 0.5) return; // unchanged, or two a second at most
+        c.layoutSent = key; c.layoutSentAt = GetTime();
+        SendMsg(c, InvLayoutOf(*c.inventory));
+    }
     void FlushGround(NetClient& c) { // (#5621)
         if (c.ground.empty()) return;
         if (Planetoid* p = Planetoid::findNet(c.groundBody)) ApplyTerrainEdits(*p, c.ground.data(), c.ground.size(), EditCause::Remote);
@@ -544,6 +588,13 @@ namespace {
                 for (const auto& [item, n] : m.rules) c.pickupSent[item] = (int)n;
                 c.pickupSynced = c.pickupPending = true;
                 SyncPickupRules(c);
+                return;
+            }
+            case NetMsg::InvLayout: { // (#6929) the host's saved cell layout for us, at the join: heat/freshness stay ours
+                MsgInvLayout m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                if (!c.inventory) { c.pendingLayout = m; c.hasPendingLayout = true; return; } // before attach: kept for then
+                ApplyInvLayout(*c.inventory, m);
                 return;
             }
             case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
@@ -1117,6 +1168,7 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
     if (!Host_Listening()) { std::string err; if (!Net_Init(err)) { c.state = NetClient::State::Closed; return false; } }
     c.name = name; c.password = password;
     c.pickupSynced = c.pickupPending = false; c.pickupSent.clear(); // (#5637)
+    c.layoutSent.clear(); c.layoutSentAt = -1e9; c.hasPendingLayout = false; // (#6929) a new join sends its layout afresh
     c.conn = Net_Connect(address);
     if (!c.conn) { c.state = NetClient::State::Closed; return false; }
     if (Host_Listening()) Host_SetLocalClient(c.conn); // a host in this process receives for us
@@ -1131,7 +1183,13 @@ void NetClient_Update(NetClient& c) {
         for (const MsgInventoryDelta& d : c.pendingInventory) ApplyInventoryDelta(*c.inventory, d);
         c.pendingInventory.clear();
     }
+    if (c.inventory && c.hasPendingLayout) { // (#6929) a layout heard before attach: apply it, and mark it sent so it is not echoed back
+        ApplyInvLayout(*c.inventory, c.pendingLayout);
+        c.layoutSent = InvLayoutKey(*c.inventory); c.layoutSentAt = GetTime();
+        c.hasPendingLayout = false;
+    }
     SyncPickupRules(c);
+    SyncInvLayout(c);
     if (!c.syncHold && c.state != NetClient::State::AwaitingWelcome && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
         std::vector<NetMessage> held;
         held.swap(c.syncHeld);
@@ -1190,6 +1248,17 @@ void NetClient_Update(NetClient& c) {
     }
     if (c.state == NetClient::State::Joined) // (#1735) the belts play on; a drifted replica asks for a snapshot
         for (const BeltClient::Key& k : c.belts.advance(GetFrameTime(), now)) SendMsg(c, MsgBeltResync{ k.first, k.second });
+    if (c.state == NetClient::State::Joined && !c.bpQueue.empty() && now >= c.bpNext) {
+        // One blueprint part per 0.25 s (4/s): the host's kPartRate/kPartBurst, far under NetGuard's 30/s burst 60.
+        // Refusals arrive as PartRefused and are not retried.
+        const Part part = c.bpQueue.front(); c.bpQueue.erase(c.bpQueue.begin());
+        MsgPartRequest q;
+        q.seq = ++c.partSeq; q.op = NetPartOp::Place; q.body = c.bpBody; q.plot = c.bpPlot;
+        q.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
+        q.partIndex = 0;
+        SendMsg(c, q);
+        c.bpNext = now + 0.25;
+    }
     if (now - c.lastHeard > kClientSilentTimeout || !Net_IsConnected(c.conn)) { c.bye = NetBye::TimedOut; End(c, NetClient::State::Closed); }
 }
 
@@ -1511,6 +1580,20 @@ uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* 
     if (remove && !plot) return 0;
     SendMsg(c, q);
     return q.seq;
+}
+
+int NetClient_QueueBlueprintParts(NetClient& c, const Planetoid& body, const Plot& plot, const std::vector<Part>& parts, Int3 origin) {
+    if (c.state != NetClient::State::Joined) return 0;
+    std::vector<Part> kept;
+    for (Part p : parts) { // support order: lower parts first
+        p.origin.x += origin.x; p.origin.y += origin.y; p.origin.z += origin.z;
+        if (plot.canPlace(p)) kept.push_back(p); // already there or blocked: skipped, as Blueprint_Place does
+    }
+    std::stable_sort(kept.begin(), kept.end(), [](const Part& a, const Part& b) { return a.origin.y < b.origin.y; });
+    c.bpQueue = std::move(kept); // a new blueprint replaces any pending queue
+    c.bpBody = body.netId; c.bpPlot = plot.id;
+    c.bpNext = GetTime(); // the first part may go at once
+    return (int)c.bpQueue.size();
 }
 
 bool NetClient_ApplyBeltEdit(Plot& plot, const MsgPlotEdit& e) {
@@ -2723,6 +2806,35 @@ TEST(NetClientPickup, TheHostsSavedRulesReplaceOurs) { // (#5637)
     c.inventory = &inv;
     SyncPickupRules(c);
     EXPECT_EQ(inv.pickup.keepUpTo, (std::unordered_map<std::string, int>{ { "stone", 200 }, { "dirt", 0 } }));
+}
+
+TEST(NetClientInvLayout, HostLayoutAppliesToTheGrid) { // (#6929)
+    MsgInvLayout m; m.cells.resize(61); m.cells[3] = { "stone", 200, "" };
+    NetMessage msg; NetWriter w; NetWrite(w, m); msg.data = w.bytes;
+    NetClient c; c.state = NetClient::State::Joined;
+    Inventory inv; c.inventory = &inv;
+    OnMessage(c, msg);
+    EXPECT_EQ(inv.grid()[3].id, "stone");
+    EXPECT_EQ(inv.grid()[3].centi, 200);
+    for (size_t i = 0; i < inv.grid().size(); ++i) if (i != 3) EXPECT_TRUE(inv.grid()[i].empty()) << "cell " << i;
+}
+
+TEST(NetClientInvLayout, LayoutBeforeAttachIsAppliedAfterPendingDeltas) { // (#6929)
+    MsgInvLayout m; m.cells.resize(61); m.cells[3] = { "stone", 300, "" };
+    NetMessage msg; NetWriter w; NetWrite(w, m); msg.data = w.bytes;
+    NetClient c; c.state = NetClient::State::Joined;
+    OnMessage(c, msg); // no inventory yet: kept, nothing applied
+    EXPECT_TRUE(c.hasPendingLayout);
+    Inventory inv; inv.grid()[0].id = "stone"; inv.grid()[0].centi = 300; inv.grid()[0].heat = 1.0f; inv.grid()[0].freshLeft = 1000;
+    c.inventory = &inv;
+    NetClient_Update(c);
+    EXPECT_EQ(inv.grid()[3].id, "stone");
+    EXPECT_EQ(inv.grid()[3].centi, 300);
+    EXPECT_FLOAT_EQ(inv.grid()[3].heat, 1.0f);
+    EXPECT_EQ(inv.grid()[3].freshLeft, 1000);
+    EXPECT_TRUE(inv.grid()[0].empty());
+    EXPECT_EQ(c.layoutSent, InvLayoutKey(inv));
+    EXPECT_FALSE(c.hasPendingLayout);
 }
 
 TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {

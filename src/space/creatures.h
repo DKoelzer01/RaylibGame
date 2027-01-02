@@ -261,7 +261,7 @@ bool Sense_Hears(const CreatureSpec& c, float dist, float loudness);
 // Noise events (body-local, kept 1.5 s): footsteps and sprinting, digging, combat, falls. Loudness 1 ~ a sprint; 2 a hit.
 struct NoiseEvent { uint64_t body = 0; Vector3 pos{}; float loudness = 1.0f; double at = 0.0; uint64_t source = 0; mutable bool counted = false; }; // counted: by the menace director (#3690)
 constexpr uint64_t kPlayerSource = 1ull << 63; // (#1224) a noise source (or percept id) that is a player (| its session)
-namespace NoiseTune { constexpr double kKeep = 1.5; constexpr float kWalk = 0.4f, kSprint = 1.0f, kDig = 1.2f, kHit = 2.0f; }
+namespace NoiseTune { constexpr double kKeep = 1.5; constexpr float kWalk = 0.4f, kSprint = 1.0f, kDig = 1.2f, kHit = 2.0f, kShot = 3.0f, kExplosion = 4.0f; }
 void Noise_Emit(uint64_t body, Vector3 local, float loudness, double now, uint64_t source = 0);
 const std::vector<NoiseEvent>& Noise_Recent(double now); // drops the old ones
 void Noise_Clear();

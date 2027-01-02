@@ -4797,7 +4797,7 @@ TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
 // (#5690) A spent budget still builds one section a call, the nearest to the eye first; the rest stay dirty. The
 // sections are emptied first, so no mesh is uploaded (no GL here).
 TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
-    setenv("RAYLIBGAME_SECTION_JOBS", "0", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "0");
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -4815,12 +4815,12 @@ TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
     EXPECT_TRUE(p->sectionDirtyAt(far));
     plots.meshDirty(body, origin, eye, 0.0);
     EXPECT_EQ(p->dirtySectionCount(), 0);
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 
 // (#6693) First builds are capped per call, nearest first; remeshes are not capped.
 TEST(PlotMeshBudget, FirstBuildsCappedPerCallNearestFirst) {
-    setenv("RAYLIBGAME_SECTION_JOBS", "0", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "0");
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -4840,12 +4840,12 @@ TEST(PlotMeshBudget, FirstBuildsCappedPerCallNearestFirst) {
     EXPECT_TRUE(p->sectionDirtyAt({ 5 + 7 * kSectionCells, 5, 5 }));
     plots.meshDirty(body, origin, eye, 1e9);
     EXPECT_EQ(p->dirtySectionCount(), 0);
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 
 // (#5690) An art swap dirties only the sections holding a part whose answer changed.
 TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
-    setenv("RAYLIBGAME_SECTION_JOBS", "0", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "0");
     Planetoid body("remesh-where-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -4862,7 +4862,7 @@ TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
     EXPECT_EQ(p->dirtySectionCount(), 1);
     EXPECT_TRUE(p->sectionDirtyAt(chest));
     EXPECT_FALSE(p->sectionDirtyAt(cube));
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 
 // (#5870) A PlotSet made where a destroyed one was (a world load) must not draw the dead set's far cache: PlotSetFarDepth
@@ -5634,7 +5634,7 @@ TEST(PlotSectionGen, TouchBumpsGenEveryEdit) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 TEST(PlotSectionJobs, DefaultOnWithoutEnv) {
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -5645,7 +5645,7 @@ TEST(PlotSectionJobs, DefaultOnWithoutEnv) {
     EXPECT_EQ(p->dirtySectionCount(), 0);
 }
 TEST(PlotSectionJobs, WorkerDrainsToClean) {
-    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -5659,11 +5659,11 @@ TEST(PlotSectionJobs, WorkerDrainsToClean) {
     }
     EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
     EXPECT_EQ(p->dirtySectionCount(), 0);
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 // (#6693) First builds are capped per call on the worker path too; submitted sections leave dirtyKeys, pending.
 TEST(PlotSectionJobs, FirstBuildsCappedPerCall) {
-    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -5680,10 +5680,10 @@ TEST(PlotSectionJobs, FirstBuildsCappedPerCall) {
     EXPECT_EQ(p->dirtySectionCount(), 8 - 4);
     plots.meshDirty(body, origin, eye, 1e9);
     EXPECT_EQ(p->dirtySectionCount(), 0);
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 TEST(PlotSectionJobs, SecondEditDuringJobKeepsPending) {
-    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -5697,10 +5697,10 @@ TEST(PlotSectionJobs, SecondEditDuringJobKeepsPending) {
     }
     EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
     EXPECT_EQ(p->dirtySectionCount(), 0);
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 TEST(PlotSectionJobs, AtLeastOneSnapshotPerCall) {
-    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -5715,7 +5715,7 @@ TEST(PlotSectionJobs, AtLeastOneSnapshotPerCall) {
     }
     EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
     EXPECT_EQ(p->dirtySectionCount(), 0);
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 #endif
 
@@ -5723,7 +5723,7 @@ TEST(PlotSectionJobs, AtLeastOneSnapshotPerCall) {
 // (#5492) A section build's light probes read a cell of the plot's map once, however many rays pass through it: in a large
 // plot each read misses the CPU cache. One hollow 10x10x10 building: no ray leaves the 44^3 cells around it.
 TEST(PlotSectionJobs, WorkerPathCountsBuilds) {
-    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -5739,7 +5739,7 @@ TEST(PlotSectionJobs, WorkerPathCountsBuilds) {
     }
     EXPECT_GE(Plot_Stats().sectionBuilds, buildsBefore + 1);
     EXPECT_GT(Plot_Stats().buildMs, msBefore);
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 TEST(PlotSectionBuild, LightProbesReadEachCellOnce) {
     Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
@@ -5853,7 +5853,7 @@ TEST(PlotSectionBuild, ByteForByteProbesOnDistances15And16) {
 }
 TEST(PlotSectionJobs, Random500ConvergesByteEqual) {
     // (#3564) 500 random edits through the worker path converge to byte-equal meshes vs the old path.
-    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
     const bool skyProbes = gSkyProbes;
     gSkyProbes = false; // deterministic sky for both paths
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
@@ -5905,11 +5905,11 @@ TEST(PlotSectionJobs, Random500ConvergesByteEqual) {
         EXPECT_EQ(out.glassRanges, cap.glassRanges) << "key " << key.x << "," << key.y << "," << key.z;
     }
     gSkyProbes = skyProbes;
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 TEST(PlotSectionJobs, DragEditEveryFrame60) {
     // (#3564) A drag placing one cube per frame for 60 frames drains clean under a 12 ms budget.
-    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    SetEnv("RAYLIBGAME_SECTION_JOBS", "1");
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -5929,6 +5929,6 @@ TEST(PlotSectionJobs, DragEditEveryFrame60) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1)); // yield alone does not schedule lower-priority workers
     }
     EXPECT_EQ(p->dirtySectionCount(), 0);
-    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    UnsetEnv("RAYLIBGAME_SECTION_JOBS");
 }
 #endif

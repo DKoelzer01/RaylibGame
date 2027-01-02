@@ -39,7 +39,7 @@ enum class PartType : uint8_t;
 constexpr int kTicksPerSecond = 20;
 
 enum class MachineStatus : uint8_t { Idle, Working, NoPower, Overvoltage, OutputFull, NoFuel, NoLoad, NoWater,
-                                     NoDeposit, Depleted, TooClose }; // (#2071) a drill's
+                                     NoDeposit, Depleted, TooClose, NoAnchor }; // (#2071) a drill's
 const char* MachineStatusName(MachineStatus s);
 
 // A campfire's fire (#1103): by itself it lights when it has fuel and something to cook; a player can light it with nothing
@@ -230,6 +230,10 @@ namespace Factory {
     bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
+    // (#3794) The ley grid's anchor count for a body (host-fed, unsaved): a glyph crusher needs an
+    // anchor and enough of its body's stock to pay its job's cost.
+    void SetLeyAnchors(uint64_t body, uint32_t anchors);
+    uint32_t LeyGridMana(uint64_t body, uint32_t plot); // (#3794) legacy: the body's remaining factory-side ley mana; 0 if no such body
     // (#1271 L6c) A machine of several recipes makes only `item`'s (its first output); "" any (the first its inputs allow).
     void SetPick(uint64_t bodyId, uint32_t plotId, int part, const std::string& item);
     // (#1271 L6b) Machine recipes making these items never start (the team's research has not unlocked them); replaces the last list.

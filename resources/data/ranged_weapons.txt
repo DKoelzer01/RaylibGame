@@ -6,3 +6,5 @@ id=sling class=sling tier=0 item=weapon_sling ammo=throwing_stone,stone,gravel k
 id=bow class=bow tier=1 item=weapon_bow ammo=arrow_iron,arrow_bronze,arrow_flint dry=arrow_flint draw=0.8 drawmin=0.5 speed=45..60 zoom=0.7 aimrmb=yes rate=0.6 stamina=8 noammo=No_arrows
 id=sentinel_dart class=turret tier=0 kind=dart shotdamage=7 speed=28 range=0..22 windup=1.2 rate=2.5
 id=scav_stone class=thrown tier=0 kind=stone shotdamage=6 speed=16 range=5..14 windup=0.6 rate=2.8
+# test-only: used only by the creatures/menace scenario; no player holds it
+id=menace_test_gun class=firearm tier=0 item=menace_test_gun ammo=self kind=stone rate=0.6 stamina=8
