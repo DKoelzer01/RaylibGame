@@ -31,6 +31,7 @@ int SpellTab_TestNodesDrawn();                                           // node
 void SpellTab_TestCanvasEm(float& w, float& h); // the canvas's size in em, as the last frame drew it
 void SpellTab_TestLeftFit(float& w, float& inner, float& row); // (#7024) last frame: left width, inner width, widest slot row
 float SpellTab_TestLeftWidthAt(float availX, float em); // (#7024) the left width the formula gives for a window
+void SpellTab_TestPaletteBurn(float& off, float& scrollMax, float& viewH); // (#7024) last frame: Burn row offset, side-body scroll max, viewport height
 void SpellTab_TestBox(float x0, float y0, float x1, float y1);
 std::vector<int> SpellTab_TestSelectedNodes();
 bool SpellTab_TestDeleteSelection();

@@ -52,6 +52,7 @@ constexpr float kZoomDefault = 0.8f, kZoomMin = 0.4f, kZoomMax = 1.6f, kZoomStep
 float zoom = kZoomDefault, canvasBase = 16.0f;
 // (#7024) Last frame's left-column geometry: width, inner width (padding removed) and the widest slot row drawn.
 float leftWLast = 0.0f, leftInnerLast = 0.0f, maxSlotRowLast = 0.0f;
+float burnOffLast = -1.0f, sideScrollMaxLast = 0.0f, sideViewHLast = 0.0f;
 float SpellTab_LeftWidth(float availX, float em) { return std::clamp(availX * 0.22f, 14.0f * em, 18.0f * em); }
 bool dragSnapped = false, paramSnapped = false; // (#2917) one undo step per drag / per number-field drag, not one per frame
 int selNode = -1, selWire = -1;
@@ -225,6 +226,7 @@ int Palette(const std::vector<bool>& unlocked) {
             const bool open = t >= (int)unlocked.size() || unlocked[t];
             const float a = open ? 1.0f : S::kDimAlpha;
             const ImVec2 p = ImGui::GetCursorScreenPos(), size(std::max(6.0f * em, ImGui::GetContentRegionAvail().x), 1.6f * em);
+            if (tok.id == "burn") burnOffLast = ImGui::GetCursorScreenPos().y - ImGui::GetWindowPos().y + ImGui::GetScrollY();
             ImGui::PushID(t);
             const bool press = ImGui::InvisibleButton("tok", size);
             ImGui::PopID();
@@ -749,10 +751,11 @@ void SpellTab_Draw() {
         static const char* kPanes[] = { "Parts", "Mine", "Team" };
         for (int pane = 0; pane < 3; ++pane) {
             if (!ImGui::BeginTabItem(kPanes[pane], nullptr, pane == paneWanted ? ImGuiTabItemFlags_SetSelected : 0)) continue;
-            ImGui::BeginChild("spell_side_body"); // (the list scrolls under the tabs: a scrollbar beside them would hide one)
+            ImGui::BeginChild("spell_side_body", ImGui::GetContentRegionAvail()); // (the list scrolls under the tabs: a scrollbar beside them would hide one)
             if (pane == 0) {
                 if (const int t = Palette(unlocked); t >= 0 && AddAt(draft->graph, t, panX + canvasW * 0.5f, panY + canvasH * 0.5f)) chk = CheckOf(*draft, ft);
             } else if (LibraryPane(*draft, pane - 1)) chk = CheckOf(*draft, ft);
+            sideScrollMaxLast = ImGui::GetScrollMaxY(); sideViewHLast = ImGui::GetWindowContentRegionMax().y - ImGui::GetWindowContentRegionMin().y;
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
@@ -799,6 +802,7 @@ int SpellTab_TestNodesDrawn() { return nodesDrawn; }
 void SpellTab_TestCanvasEm(float& w, float& h) { w = canvasW; h = canvasH; }
 void SpellTab_TestLeftFit(float& w, float& inner, float& row) { w = leftWLast; inner = leftInnerLast; row = maxSlotRowLast; }
 float SpellTab_TestLeftWidthAt(float availX, float em) { return SpellTab_LeftWidth(availX, em); }
+void SpellTab_TestPaletteBurn(float& off, float& scrollMax, float& viewH) { off = burnOffLast; scrollMax = sideScrollMaxLast; viewH = sideViewHLast; }
 bool SpellTab_TestSelect(const std::string& item, uint32_t book, int slot) {
     if (!SpellHost_EnsureTables()) return false;
     const int type = Foci_Find(item);
@@ -940,6 +944,48 @@ TEST(SpellTab, DrawsAndInscribesAWand) {
     EXPECT_EQ(SpellTab_TestGraph(), nullptr);
     ses.inventory.grid() = savedGrid;
     tome = savedTome;
+    FocusBooks_Clear();
+    haveSel = false;
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev);
+}
+
+TEST(SpellTab, PaletteBurnReachableAt960x540) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(SpellHost_EnsureTables());
+    ASSERT_TRUE(Tome_Load());
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(960.0f, 540.0f); io.DeltaTime = 1.0f / 60.0f; io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.Fonts->AddFontDefault();
+    Teams_Reset();
+    FocusBooks_Clear();
+    SpellEditor_ClearDrafts();
+    haveSel = false;
+    PlayerSession& ses = LocalSession();
+    const std::vector<InvSlot> savedGrid = ses.inventory.grid();
+    for (InvSlot& s : ses.inventory.grid()) s = InvSlot{};
+    const int heldCell = Inventory::kGrid + ses.hotbar.selected;
+    ses.inventory.grid()[heldCell] = InvSlot{ "wand", 100, 0.0f };
+    auto frame = [&]() {
+        io.AddMousePosEvent(5.0f, 5.0f);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(960.0f, 540.0f));
+        ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+        SpellTab_Draw();
+        ImGui::End();
+        ImGui::Render();
+    };
+    frame(); frame(); frame();
+    float burnOff = -1.0f, sideScrollMax = 0.0f, sideViewH = 0.0f;
+    SpellTab_TestPaletteBurn(burnOff, sideScrollMax, sideViewH);
+    EXPECT_GE(burnOff, 0.0f);
+    EXPECT_GT(sideScrollMax, 0.0f);
+    EXPECT_LE(burnOff, sideScrollMax + sideViewH);
+    ses.inventory.grid() = savedGrid;
     FocusBooks_Clear();
     haveSel = false;
     ImGui::DestroyContext(ctx);
