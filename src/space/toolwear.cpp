@@ -163,7 +163,16 @@ bool ToolWear_LoadLine(const char* tok, FILE* f) {
 #include "unit_helpers.h"
 #include "armour.h"
 
+// (#7029) restores inventory and gToolDataOf as found, even on an early ASSERT return.
+struct ToolWearGuard7029 {
+    Inventory savedInventory;
+    std::function<std::string(const std::string&)> savedToolDataOf;
+    ToolWearGuard7029() : savedInventory(inventory), savedToolDataOf(gToolDataOf) {}
+    ~ToolWearGuard7029() { inventory = savedInventory; gToolDataOf = savedToolDataOf; }
+};
+
 TEST(ToolWear, ComposedToolsWearInTheirOwnRecord) {
+    ToolWearGuard7029 guard;
     UnitTest::EnsureItemDB();
     ASSERT_TRUE(Composed_Load());
     gToolDataOf = ToolWear_HeldData;
@@ -185,8 +194,6 @@ TEST(ToolWear, ComposedToolsWearInTheirOwnRecord) {
     EXPECT_EQ(inventory.countInstances("tool_pickaxe"), 1);
     EXPECT_TRUE(inventory.grid()[flint].empty());
     EXPECT_EQ(ItemData::GetInt(inventory.grid()[iron].data, "w", 0), 10);
-    inventory.clear(); inventory.preferred = -1;
-    gToolDataOf = nullptr;
 }
 
 TEST(ToolWear, BreakingIsCaptionedAndSoundedNotToasted) {
