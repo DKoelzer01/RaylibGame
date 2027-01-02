@@ -554,8 +554,10 @@ private:
             const Ground::Col k = gr.column(at.x0 + (int64_t)(c2 % nx), at.y0 + (int64_t)(c2 / nx)); if (kHard[gr.code(k, mm((int)za))] >= 500) continue;
             const int64_t over = (FloorDiv(mm((int)za) - k.bed, 1000) + 1) * 1000 + k.bed - mm((int)za); // the boundary over the worn sample, 1 to 500 mm
             const int up16 = (int)std::clamp<int64_t>((over * 2 + 62) / 125, 1, 7);
-            if (!up) return (int8_t)-up16;
-            if (Quant(own) > 0) return std::min<int8_t>((int8_t)(8 - up16), Quant(own));
+            // Set::tops: a cell flag is not the volume. No rock goes to air while anything is left of the soft cell, and no air comes back as rock
+            // unless what is left of the hard cell reaches up to the sample.
+            if (!up) { if (s.tops && v > 0 && standing(a)) continue; return (int8_t)-up16; }
+            if (Quant(own) > 0 && (!s.tops || v > 0 || standing(e) > CELL / 2)) return std::min<int8_t>((int8_t)(8 - up16), Quant(own));
         }
         return v;
     }

@@ -743,3 +743,20 @@ Section 15's rule in the bake's own prototype, behind `Set::tops` (site runs: `R
 **Expected:** floating pieces 8 to 0. The wear's counts are the same (cells worn 10784, broke 38, carried off 114), since change 1 touches stored samples only. The brick hash differs from 4f1245ad9bd50a4a. Least sure: the one piece of the 8 that lies outside the stored part.
 
 **If the 8 do not go to 0: stop, report, build no cure.**
+
+**The confirming run, read:** once, probe 71ab6f1ba. **Floating pieces 8 to 0: as expected, confirmed.** Wear counts the same (10784, 38, 114), bricks bbe6e0ade79c33d7. Also seen: without the override the bend's deepest overhang reads 1.6 m (2.1 with it), so the override does more than sharpen.
+
+### The cure for the floating samples (board 18378): lines and expectation, written before the run
+**Rule** (`second()`, only with `Set::tops`; off, every bit is as before): the override turns a rock sample to air only where nothing is left of the soft cell (`standing()` is 0), and an air sample back to rock only where what is left of the hard cell reaches up to the sample (`standing()` over half a cell, as a whole cell counts as rock when over half full). A sample it does not turn keeps the worn field's value. No small pieces are dropped.
+
+**Run, one round:** gorge, bend, chute, changes 1 + 2 + cure without 4, the 21 parts and cameras of the one run above.
+
+| Line | Pass |
+|---|---|
+| Floating pieces | 0 at all three sites |
+| Bed edges | as sharp as in the run at 21fc229dd, by eye on the pictures (the underside's distance from the bed's boundary is read beside it) |
+| Every other count of the `lines` and `counts` parts | within 1 % of the run at 21fc229dd |
+
+No tuning and no second round; a miss is reported as a miss.
+
+**What I expect [I]:** 0 floating pieces in the bend, gorge and chute stay 0. The wear's counts are the same. The edges look the same. The third line is the one at risk: where the override is now held back, figures read off the surface (flecks, step sides, overhang depths) may move by more than 1 %.
