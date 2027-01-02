@@ -3275,10 +3275,10 @@ int64_t Site::drain(int id, int64_t um) {
         const int has = owner[(size_t)k];
         if (has == id) continue;
         const Outside o = outside(k);
-        const int64_t over = o.surface() - b.level, spare = o.river ? o.um - o.generated : o.um;
+        const int64_t over = o.surface() - b.level;
         const bool same = over >= -kEvenUm && over <= kEvenUm;
-        // (a river's column standing higher comes down only by water that is not its own)
-        if (o.blocked || o.sea || o.um == 0 || o.bed >= b.level || over < -kEvenUm || (o.river && over > std::max(kEvenUm, spare)) ||
+        // (a river's column standing higher is sloping river water, not a pond: never level it here)
+        if (o.blocked || o.sea || o.um == 0 || o.bed >= b.level || over < -kEvenUm || (o.river && over > kEvenUm) ||
             (has >= 0 && !same)) {
             aside.push_back({ s, k });
             continue;
