@@ -170,25 +170,14 @@ void BurdenSymptoms_HostShade(Scene& world, uint32_t session, float burden, Plan
     float dist = -1.0f;
     if (state.present && id != 0) {
         if (Animals_FindNet(id) < 0) { Shade_Gone(state); id = 0; } // it fell
-        else if (body) {
-            const int idx = Animals_FindNet(id);
-            dist = (idx >= 0 && Animals_Body(idx) == body->name)
-                ? Vector3Length(Vector3Subtract(Animals_Position(idx), body->toLocalD(worldPos).toFloat())) : -1.0f;
-        } // null body: -1 (away)
+        else dist = Animals_DistanceTo(id, body, worldPos); // null body: -1 (away)
     }
     switch (Shade_Update(state, burden, ShadeDay(world), dist, dt, BurdenQuiet{})) {
         case ShadeAct::Warn: break; // a remote shade makes no caption or sound
-        case ShadeAct::Summon: {
-            id = 0;
-            if (body) {
-                const int before = Animals_Count();
-                Animals_Spawn(world, *body, "shade", body->toLocalD(worldPos).toFloat(), 1, false, kShadeDist);
-                for (int idx = before; idx < Animals_Count(); ++idx)
-                    if (Animals_Body(idx) == body->name && Animals_NetId(idx) != 0) { id = Animals_NetId(idx); break; }
-            }
-            if (!id) { Shade_Gone(state); id = 0; }
+        case ShadeAct::Summon:
+            id = body ? Animals_SpawnHauntAt(world, body, worldPos, "shade", kShadeDist) : 0;
+            if (!id) { Shade_Gone(state); id = 0; } // no ground round the player: today's is spent
             break;
-        }
         case ShadeAct::Dismiss:
             if (id) { Animals_Despawn(id); id = 0; }
             break;
