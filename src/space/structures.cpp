@@ -840,6 +840,7 @@ std::vector<TownSite> TownSites(const PlanetField& pf, Vector3 start) {
 // Ring tiles (kRingTile + k) are the ring sites.
 Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radius, Vector3 start, const std::string& body) {
     if (tile == kGateTile) return GateSite(pf, start, body); // (#3861)
+    if (tile >= kTownTile) return Site{}; // (#3818) town tiles are reserved markers, not sites; before the precursor branch (kTownTile - kPrecursorTile wraps to 0 as int)
     if (tile >= kPrecursorTile) { // (#3822) precursor ruin sites: the k-th of the body's seed-pure list
         const int k = (int)(tile - kPrecursorTile);
         const int n = PrecursorCount(body);
@@ -849,7 +850,6 @@ Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radiu
     }
     if (tile >= kRingTile) return RingSite(pf, start, (int)(tile - kRingTile));
     if (tile >= kRiftTile) return RiftEnd(pf, start, (int)(tile - kRiftTile), body);
-    if (tile >= kTownTile) return Site{}; // (#3818) town tiles are reserved markers, not sites
     Site s;
     uint32_t h = Hash(tile * 0x9e3779b97f4a7c15ull ^ (uint64_t)pf.foliageSeed * 0x632be59bd9b4e019ull ^ 0x5717c7u);
     if (Unit(h) > kSiteOdds || sets.empty()) return s;
@@ -5540,6 +5540,21 @@ TEST(Structures, TownKeepOutAndStable) {
             }
         }
     }
+}
+
+// (#3818) Town tiles stay empty even with precursor sites on (the town check runs before the precursor branch).
+TEST(Structures, TownTilesEmptyWithPrecursors) {
+    Ensure();
+    PlanetField pf(7u, 60000.0f, false);
+    pf.foliageSeed = 4242u;
+    const Vector3 start = Vector3{ 1, 0, 0 }, centre = Vector3{ 0, 0, 1 };
+    const std::vector<Site> list = PrecursorRuinSites(pf, start, 3);
+    ASSERT_FALSE(list.empty());
+    precursorCounts["town-prec"] = 3;
+    for (size_t k = 0; k < 3; ++k) EXPECT_EQ(SiteOf(pf, kPrecursorTile + (uint64_t)k, centre, pf.radius, start, "town-prec").any, k < list.size());
+    for (int biome = 0; biome < 12; ++biome)
+        EXPECT_FALSE(SiteOf(pf, kTownTile + (uint64_t)biome, centre, pf.radius, start, "town-prec").any) << "biome " << biome;
+    precursorCounts.erase("town-prec");
 }
 
 // (#3861) A claim or a build at the gate holds it back without using up its tile: it is built once the place is free.
