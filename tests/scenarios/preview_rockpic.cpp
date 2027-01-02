@@ -13,6 +13,7 @@
 #include <cmath>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
@@ -279,6 +280,7 @@ SCENARIO("preview/rockpic") {
         c.note(std::string("rock detail switch ") + (gBakedPreviewRockDetail ? "on" : "off"));
         return true;
     });
+    if (std::getenv("PROBE_ONLY_QUIET")) { Picture(s, &kPlaces[0], 50.0f, 0, "quiet-50m", false); return; } // (board 18376)
     for (const Place& p : kPlaces) {
         const std::string n = p.name;
         Picture(s, &p, 8.0f, 0, n + "-near", false);
