@@ -417,7 +417,7 @@ TEST(Rock3d, Site) {
     if (isMade) { Made m(3500, 70000, 1000, 14000); gr = m.gr; rv = m.rv; if (name == "made-bend") for (Place& p : rv.line) p.rate = 512; }
     else { ASSERT_TRUE(gr.load(Env("RAYLIBGAME_ROCK3D_EXPORT"))); ASSERT_TRUE(f.load(Env("RAYLIBGAME_ROCK3D_FIELDS"))); ASSERT_TRUE(rv.find(f, gr, *site, s)) << rv.error; }
     const River rv0 = rv; const Set set0 = s; // the 12-31 run's: its cameras are used again
-    if (river) { s.river = true; s.runout = 100; OneLevel(rv); Open(gr, rv, s); if (second) { s = cure ? Cured(s) : Second(s); Ramp(gr, rv, s); } }
+    if (river) { s.river = true; s.runout = 100; OneLevel(rv); Open(gr, rv, s); if (second) { s = cure ? Cured(s) : Second(s); s.bedEdge = false; Ramp(gr, rv, s); } }
     printf("R3 %s: constant set 1%s; flood = 10 x bankfull, chosen, not measured\n", site->name, wall ? " with the wall step, 8 rounds of 886 mm before the river's" : "");
     for (int k = rv.first; k <= rv.last; k += 10) {
         const Place& p = rv.line[k];
