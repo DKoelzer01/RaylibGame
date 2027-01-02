@@ -349,7 +349,7 @@ bool SpellEditor_InsertGraph(SpellGraph& dest, const SpellGraph& source, std::st
     std::sort(srcPins.begin(), srcPins.end());
     std::vector<int> freePins;
     for (int p = 0; p < kGraphMaxPins; ++p) { bool used = false; for (const GraphWire& w : dest.wires) if (w.from == 0 && w.pin == p) used = true; if (!used) freePins.push_back(p); }
-    if (srcPins.size() > freePins.size()) return refuse("No free Cast pin for the inserted spell's steps.");
+    if (srcPins.size() > freePins.size()) return refuse("no free Cast pin for the inserted spell's steps.");
     std::map<int, int> pinMap;
     for (size_t i = 0; i < srcPins.size(); ++i) pinMap[srcPins[i]] = freePins[i];
     SpellGraph cand = dest;
@@ -363,9 +363,11 @@ bool SpellEditor_InsertGraph(SpellGraph& dest, const SpellGraph& source, std::st
         nw.to = w.to + shift;
         cand.wires.push_back(nw);
     }
-    if ((int)cand.nodes.size() > kGraphMaxNodes || (int)cand.wires.size() > kGraphMaxWires || SpellGraph_Text(cand).size() > kGraphMaxChars) return refuse("The inserted spell is too large for this spell.");
+    SpellEditor_Layout(cand);   // only the x<0 inserted nodes move; layout must precede the character check so "@x_y" counts
+    if ((int)cand.nodes.size() > kGraphMaxNodes) return refuse("The inserted spell is too large for this spell: 32 parts at most.");
+    if ((int)cand.wires.size() > kGraphMaxWires) return refuse("The inserted spell is too large for this spell: 64 wires at most.");
+    if (SpellEditor_ProgramText(cand).size() > kGraphMaxChars) return refuse("The inserted spell is too large for this spell: 400 characters at most.");
     dest = cand;
-    SpellEditor_Layout(dest);   // only the x<0 inserted nodes move
     return true;
 }
 
@@ -1130,7 +1132,82 @@ TEST(SpellEditor, InsertOverTheLimitRefusesUnchanged) {
     const size_t undoSize = d.undo.size();
     std::string why;
     EXPECT_FALSE(SpellEditor_Insert(d, "g1/rt@1_4,se@11_4,he@21_4/0.0-1,1.0-2", &why));
-    EXPECT_NE(why.find("too large"), std::string::npos) << why;
+    EXPECT_NE(why.find("32 parts at most"), std::string::npos) << why;
+    EXPECT_EQ(SpellEditor_ProgramText(d.graph), before);
+    EXPECT_EQ(d.undo.size(), undoSize);
+}
+
+namespace {
+// Root at (255,255) plus `burns` burn nodes on a non-overlapping grid (x step 9, y step 4,
+// all coordinates 3 digits so text lengths match the (255,255) stack), then the caller's wires.
+SpellGraph BurnGraph(int burns, const std::vector<GraphWire>& wires) {
+    SpellGraph g = SpellEditor_FromProgram("g1/rt@255_255/");
+    for (int i = 0; i < burns; ++i) g.nodes.push_back({T("burn"), 0, 100 + (i % 17) * 9, 100 + (i / 17) * 4});
+    g.wires = wires;
+    return g;
+}
+}
+
+TEST(SpellEditor, InsertJustUnderCharLimitUndoRedoRoundTrips) {
+    Tables();
+    SpellDraft& d = SpellEditor_Draft("wand", 0, 7, "");
+    d.graph = BurnGraph(30, std::vector<GraphWire>(5, {10, 0, 11}));
+    d.undo.clear(); d.redo.clear();
+    ASSERT_EQ(SpellGraph_Text(d.graph).size(), 383u);
+    const std::string before = SpellEditor_ProgramText(d.graph);
+    std::string why;
+    ASSERT_TRUE(SpellEditor_Insert(d, "g1/rt@1_4,bu@11_4/0.0-1", &why)) << why;
+    EXPECT_EQ(SpellGraph_Text(d.graph).size(), 398u);
+    ASSERT_TRUE(SpellEditor_Undo(d));
+    EXPECT_EQ(SpellEditor_ProgramText(d.graph), before);
+    ASSERT_TRUE(SpellEditor_Redo(d));
+    EXPECT_EQ(SpellEditor_ProgramText(d.graph).size(), 398u);
+    EXPECT_EQ(d.graph.nodes.size(), 32u);
+}
+
+TEST(SpellEditor, InsertOverCharLimitRefusesUnchanged) {
+    Tables();
+    SpellDraft& d = SpellEditor_Draft("wand", 0, 7, "");
+    std::vector<GraphWire> wires(5, {10, 0, 11});
+    wires.push_back({1, 0, 2});
+    d.graph = BurnGraph(30, wires);
+    d.undo.clear(); d.redo.clear();
+    ASSERT_EQ(SpellGraph_Text(d.graph).size(), 389u);
+    const std::string before = SpellEditor_ProgramText(d.graph);
+    const size_t undoSize = d.undo.size();
+    std::string why;
+    EXPECT_FALSE(SpellEditor_Insert(d, "g1/rt@1_4,bu@11_4/0.0-1", &why));
+    EXPECT_NE(why.find("400 characters"), std::string::npos) << why;
+    EXPECT_EQ(SpellEditor_ProgramText(d.graph), before);
+    EXPECT_EQ(d.undo.size(), undoSize);
+}
+
+TEST(SpellEditor, InsertOverWireLimitRefusesUnchanged) {
+    Tables();
+    SpellDraft& d = SpellEditor_Draft("wand", 0, 7, "");
+    d.graph = BurnGraph(1, std::vector<GraphWire>(64, {0, 0, 1}));
+    d.undo.clear(); d.redo.clear();
+    const std::string before = SpellEditor_ProgramText(d.graph);
+    const size_t undoSize = d.undo.size();
+    std::string why;
+    EXPECT_FALSE(SpellEditor_Insert(d, "g1/rt@1_4,bu@11_4/0.0-1", &why));
+    EXPECT_NE(why.find("64 wires"), std::string::npos) << why;
+    EXPECT_EQ(SpellEditor_ProgramText(d.graph), before);
+    EXPECT_EQ(d.undo.size(), undoSize);
+}
+
+TEST(SpellEditor, InsertNoFreeCastPinRefusesUnchanged) {
+    Tables();
+    SpellDraft& d = SpellEditor_Draft("wand", 0, 7, "");
+    std::vector<GraphWire> wires;
+    for (int p = 0; p < 8; ++p) wires.push_back({0, p, 1});
+    d.graph = BurnGraph(1, wires);
+    d.undo.clear(); d.redo.clear();
+    const std::string before = SpellEditor_ProgramText(d.graph);
+    const size_t undoSize = d.undo.size();
+    std::string why;
+    EXPECT_FALSE(SpellEditor_Insert(d, "g1/rt@1_4,bu@11_4/0.0-1", &why));
+    EXPECT_NE(why.find("no free Cast pin"), std::string::npos) << why;
     EXPECT_EQ(SpellEditor_ProgramText(d.graph), before);
     EXPECT_EQ(d.undo.size(), undoSize);
 }
