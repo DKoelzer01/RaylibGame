@@ -49,6 +49,7 @@ struct SpellCaster {
     Player* player = nullptr;
     int team = 0;
     uint32_t conn = 0;           // 0: the local session
+    int heldCell = -1;           // (#3695) the inventory cell of the held copy, -1: unknown (remote casters name only the item)
 };
 bool SpellHost_Caster(Scene& world, uint64_t id, SpellCaster& out);   // false: no such player
 

@@ -657,6 +657,16 @@ bool Inventory::setInstanceData(int cell, const std::string& newData) {
     return true;
 }
 
+bool Inventory::stampInstanceData(int cell, const std::string& newData) {
+    if (cell < 0 || cell >= kCells || slots[cell].empty() || newData.empty()) return false;
+    InvSlot& s = slots[cell];
+    if (!s.hasData() && s.centi != 100) return false; // a plain stack is several copies: no single one to stamp
+    if (s.data == newData) return true;
+    if (journal) instanceLog.push_back({ s.id, 0, s.data, newData }); // old data "" for a plain copy: the mirror stamps the first plain cell (see netclient ApplyInventoryDelta)
+    s.data = newData;
+    return true;
+}
+
 int Inventory::findInstance(const std::string& id, const std::string& data) const {
     for (int i = 0; i < kCells; ++i) if (!slots[i].empty() && slots[i].id == id && slots[i].data == data) return i;
     return -1;
@@ -1477,6 +1487,35 @@ TEST_F(InventoryTest, InstanceJournalLogsEveryChange) {
     Inventory quiet;
     quiet.addInstance("stone", "x=1");
     EXPECT_TRUE(quiet.instanceLog.empty()) << "no journal unless asked (single player, clients)";
+}
+
+TEST_F(InventoryTest, StampInstanceDataGivesAPlainCopyAJournaledRecord) {
+    Inventory inv;
+    inv.journal = true;
+    const int a = inv.addInstance("stone", ""); // a plain single unit (addInstance with "" goes through addAmount: one unit)
+    ASSERT_GE(a, 0);
+    EXPECT_TRUE(inv.grid()[a].empty() == false);
+    EXPECT_FALSE(inv.grid()[a].hasData());
+    EXPECT_TRUE(inv.stampInstanceData(a, "t=123"));
+    EXPECT_EQ(inv.grid()[a].data, "t=123");
+    ASSERT_EQ(inv.instanceLog.size(), 1u);
+    EXPECT_EQ(inv.instanceLog[0].sign, 0);
+    EXPECT_EQ(inv.instanceLog[0].id, "stone");
+    EXPECT_EQ(inv.instanceLog[0].data, "");
+    EXPECT_EQ(inv.instanceLog[0].newData, "t=123");
+    EXPECT_TRUE(inv.stampInstanceData(a, "t=123")) << "unchanged: no second entry";
+    EXPECT_EQ(inv.instanceLog.size(), 1u);
+    EXPECT_TRUE(inv.stampInstanceData(a, "t=456")) << "a stamped copy then behaves like setInstanceData";
+    EXPECT_EQ(inv.instanceLog.size(), 2u);
+    EXPECT_EQ(inv.instanceLog[1].data, "t=123");
+    EXPECT_EQ(inv.instanceLog[1].newData, "t=456");
+    inv.add("stone", 3);
+    const int stack = inv.findInstance("stone", "");
+    ASSERT_GE(stack, 0);
+    EXPECT_EQ(inv.grid()[stack].centi, 300);
+    EXPECT_FALSE(inv.stampInstanceData(stack, "t=9")) << "a multi-unit plain stack has no single copy to stamp";
+    EXPECT_FALSE(inv.stampInstanceData(-1, "t=1"));
+    EXPECT_FALSE(inv.stampInstanceData(a, ""));
 }
 
 TEST_F(InventoryTest, AddInstanceFailsWhenNoCellIsFree) {

@@ -195,6 +195,7 @@ public:
     int countInstances(const std::string& id) const; // items of `id` that carry data
     int held(const std::string& id) const { return count(id) + countInstances(id); } // (#1449) possession: plain ones and copies with data
     bool setInstanceData(int cell, const std::string& newData); // a held item's record changed (wear, sockets); false if no such item
+    bool stampInstanceData(int cell, const std::string& newData); // (#3695) as setInstanceData, but a plain single-unit cell may gain its first record; false if empty, a multi-unit stack, or newData empty
     int findInstance(const std::string& id, const std::string& data) const; // the cell holding exactly that item, -1 none
     // (#1446) With `journal` on (a server, for each remote player), every change to an item with data is logged here:
     // +1 added, -1 taken, 0 its record changed to newData. The server drains it into InventoryDelta messages each tick.
