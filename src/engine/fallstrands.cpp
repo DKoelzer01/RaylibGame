@@ -430,16 +430,30 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
         float meanQ = 0;
         for (const Cand& m : run) meanQ += m.d->q;
         meanQ /= (float)run.size();
-        if (group.size() == 1) {
+        if (run.size() == 1) {
             sh.widthM = StreakWidthM(d.q, s.cellM);
         } else {
-            sh.widthM = std::clamp(StreakWidthM(meanQ, s.cellM) * (0.8f + 0.4f * fracOf(d, idx)), 0.0f, s.cellM);
+            sh.widthM = std::clamp(StreakWidthM(meanQ, s.cellM), 0.0f, s.cellM);
         }
         for (const Cand& m : run) { sh.lips.push_back(LipKey(m.d->i, m.d->j, m.d->face)); sh.lipColumn.push_back({ (int)m.d->i, (int)m.d->j }); }
+        float meanDepth = 0, Qtot = 0; // m^3/s: each member's q (m^2/s) over its own widthM (m)
+        for (const Cand& m : run) {
+            meanDepth += m.d->lipDepthM;
+            Qtot += m.d->q * (m.d->widthM > 0 ? m.d->widthM : s.cellM);
+        }
+        meanDepth /= (float)run.size();
+        const float speed = (Qtot / std::max(sh.widthM, 1e-3f)) / std::max(meanDepth, 1e-3f); // m/s along the face: per-metre flow for this streak's own width
         const s0snap::Column& water = s.at(d.i, d.j);
-        sh.depth = { d.lipDepthM, d.lipDepthM };
-        sh.velX = { water.velX, water.velX };
-        sh.velY = { water.velY, water.velY };
+        const float anchorVel = alongY ? water.velX : water.velY;
+        const float velSign = anchorVel == 0 ? 1.0f : (anchorVel > 0 ? 1.0f : -1.0f);
+        sh.depth = { meanDepth, meanDepth };
+        if (alongY) { // S0ColumnFlowOf reads velX for West/East faces, velY otherwise
+            sh.velX = { velSign * speed, velSign * speed };
+            sh.velY = { 0.0f, 0.0f };
+        } else {
+            sh.velX = { 0.0f, 0.0f };
+            sh.velY = { velSign * speed, velSign * speed };
+        }
         float centre;
         if (group.size() == 1) {
             centre = ((alongY ? d.j : d.i) + 0.5f) * s.cellM + d.offsetM;
