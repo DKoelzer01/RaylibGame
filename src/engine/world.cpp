@@ -64,6 +64,9 @@
 #include <chrono>
 #include <thread>
 #include "erosion.h"
+#if defined(__linux__)
+#include <sys/resource.h> // #1389
+#endif
 
 const int CHUNK_SIZE = 32;
 
@@ -1337,7 +1340,19 @@ static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, Ed
     gEditBatches.push_back(std::move(joined));
     DropResolvedEditBatches();
 }
+struct LodFrameCounters { double reqMs = 0.0; int reqCount = 0; double destroyMs = 0.0; int destroyCount = 0; };
+static thread_local LodFrameCounters tLodFrame; // #1389
+static void LodFrameReset() { tLodFrame = {}; }
+static auto EraseNodeTimed(Planetoid& p, std::unordered_map<NodeKey, std::unique_ptr<Chunk>>::iterator it)
+    -> decltype(p.nodes.erase(it)) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto next = p.nodes.erase(it);
+    tLodFrame.destroyMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++tLodFrame.destroyCount;
+    return next;
+}
 static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
+    const auto reqT0 = std::chrono::steady_clock::now();
     ++gRequests;
     if (gTraceOn.load(std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lock(gTraceM);
@@ -1474,6 +1489,8 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
         results.push_back(std::move(data));
         ++gBuilt;
     });
+    tLodFrame.reqMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - reqT0).count();
+    ++tLodFrame.reqCount;
 }
 
 static float DistanceToBox(Vector3 p, Vector3 lo, Vector3 hi) {
@@ -1984,7 +2001,7 @@ static void LodSweep(Planetoid& p, double now) {
         if (frees >= kMaxFrees) { p.lodDirty = true; p.lastFreeSweep = -1e9; ++it; continue; } // the rest next frame
         NoteNodeFreed(p.id, it->first);
         p.requestedVersion.erase(it->first);
-        it = p.nodes.erase(it);
+        it = EraseNodeTimed(p, it);
         ++frees;
     }
     LodPartMax(p.lodMaxSweepWalkMs, walkT0);
@@ -2012,7 +2029,7 @@ static void LodSweep(Planetoid& p, double now) {
             arenaUsed -= vertsOf(*it->second);
             NoteNodeFreed(p.id, it->first);
             p.requestedVersion.erase(it->first);
-            p.nodes.erase(it);
+            EraseNodeTimed(p, it);
             --cachedCount;
             ++frees;
             ++gEvicted;
@@ -2073,7 +2090,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
         if (c->ready) { p.lodSweepCached.push_back({ c->lastWanted, k, vertsOf(*c) }); p.lodSweepVerts += vertsOf(*c); return true; }
         if (frees >= kMaxFrees) return false;
         NoteNodeFreed(p.id, k);
-        p.requestedVersion.erase(k); p.nodes.erase(it); ++frees; return true;
+        p.requestedVersion.erase(k); EraseNodeTimed(p, it); ++frees; return true;
     };
     while (p.lodSweepBucket <= 7) {
         if (!p.lodSweepPending.empty()) {
@@ -2132,7 +2149,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
         }
         p.lodSweepVerts -= cand.verts; arenaUsed -= cand.verts;
         NoteNodeFreed(p.id, it->first);
-        p.requestedVersion.erase(it->first); p.nodes.erase(it);
+        p.requestedVersion.erase(it->first); EraseNodeTimed(p, it);
         ++p.lodSweepPos; ++frees; ++gEvicted;
     }
     LodPartMax(p.lodMaxSweepFreesMs, freesT0);
@@ -2149,7 +2166,7 @@ static bool LodOneFrame(Planetoid& p, const Vector3& camLocal) {
     return p.drawList.empty() || gStreamOld || lodSettings.zoom > 1.0f || GetTime() - gCamJumpAt < 1.0 ||
            (p.lodPhase != 0 && p.field.get() != p.lodPendField);
 }
-static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
+static int UpdateLodImpl(Planetoid& p, Vector3 cameraRender) {
     PROFILE_FUNCTION();
     const Vector3 camLocal = p.toLocal(cameraRender);
     LodView view; view.cam = camLocal;
@@ -2203,6 +2220,31 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     if (LodSplitOn() && p.lodSweepActive) LodSweepSliced(p, GetTime()); // a sliced walk goes on until done, even on a one-frame selection
     else LodSweep(p, GetTime());
     return req + bridges;
+}
+
+static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
+    const auto t0 = std::chrono::steady_clock::now();
+    LodFrameReset();
+    (void)JobSystem::takeLockWaitMs(); // discard lock waits from before this call
+#if defined(__linux__)
+    long long faultsBefore = -1;
+    { rusage ru; if (getrusage(RUSAGE_SELF, &ru) == 0) faultsBefore = (long long)ru.ru_minflt + (long long)ru.ru_majflt; }
+#endif
+    const int req = UpdateLodImpl(p, cameraRender);
+    const double totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (totalMs >= 10.0) {
+        const double lockMs = JobSystem::takeLockWaitMs();
+#if defined(__linux__)
+        long long faults = -1;
+        { rusage ru; if (getrusage(RUSAGE_SELF, &ru) == 0 && faultsBefore >= 0) faults = (long long)ru.ru_minflt + (long long)ru.ru_majflt - faultsBefore; }
+#else
+        const long long faults = -1;
+#endif
+        printf("slow-lod: %s %.2f ms destroy %.2f ms (%d) request %.2f ms (%d) job-lock %.2f ms page-faults %lld\n",
+               p.name.c_str(), totalMs, tLodFrame.destroyMs, tLodFrame.destroyCount,
+               tLodFrame.reqMs, tLodFrame.reqCount, lockMs, faults);
+    }
+    return req;
 }
 
 // Preload ring step (#294/#296) for one body: re-centre on the camera when it moved a quarter of the radius, then
@@ -5495,5 +5537,11 @@ TEST(EditBatchRec, PlayerEditSetFromCauseAndJoin) {
     EXPECT_TRUE(joined.playerEdit);
     EXPECT_FALSE(joined.reported);
     EXPECT_EQ(joined.members.size(), 2u);
+}
+
+TEST(EditArrival, ElapsedMsSubtractsAbsoluteClocks) {
+    EXPECT_EQ(EditArrivalElapsedMs(155804686.0, 155804650.0), 36.0);
+    EXPECT_EQ(EditArrivalElapsedMs(42.0, -1.0), -1.0); // unset start
+    EXPECT_EQ(EditArrivalElapsedMs(-1.0, 42.0), -1.0); // unset last
 }
 #endif

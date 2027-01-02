@@ -106,6 +106,7 @@ fi
 timeout 840 "$tests" --gtest_filter="$filter" > "$log" 2>&1
 rc=$?
 grep -E '^\[  (PASSED|FAILED)  \]|tests? ran' "$log" | tail -5
+grep '^global-leak:' "$log" || true
 echo "slowest tests:"
 grep -E '^\[       OK \] .* \([0-9]+ ms\)$' "$log" | sed -E 's/.*\] (.*) \(([0-9]+) ms\)$/\2 ms  \1/' | sort -rn | head -10
 if [ "$rc" -ne 0 ]; then

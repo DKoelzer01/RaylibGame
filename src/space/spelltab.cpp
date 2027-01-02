@@ -9,16 +9,20 @@
 #include "hotbar.h"
 #include "inventory.h"
 #include "magic.h"
+#include "menus.h"
 #include "net.h"
 #include "netclient.h"
+#include "playerrecord.h"
 #include "playersession.h"
 #include "researchtab.h"
 #include "simclock.h"
 #include "spelleditor.h"
 #include "spellhost.h"
 #include "spellicons.h"
+#include "spelllibrary.h"
 #include "spellplans.h"
 #include "spellstyle.h"
+#include "teamstore.h"
 #include "tome.h"
 
 #include "imgui.h"
@@ -46,6 +50,9 @@ float panX = 0.0f, panY = 0.0f, canvasW = 30.0f, canvasH = 16.0f;
 // at 80% so the nodes sit nearer the size of the window's other text (GUESS).
 constexpr float kZoomDefault = 0.8f, kZoomMin = 0.4f, kZoomMax = 1.6f, kZoomStep = 1.15f, kWheelPan = 3.0f; // zoom per wheel notch; cells per notch
 float zoom = kZoomDefault, canvasBase = 16.0f;
+// (#7024) Last frame's left-column geometry: width, inner width (padding removed) and the widest slot row drawn.
+float leftWLast = 0.0f, leftInnerLast = 0.0f, maxSlotRowLast = 0.0f;
+float SpellTab_LeftWidth(float availX, float em) { return std::clamp(availX * 0.22f, 14.0f * em, 18.0f * em); }
 bool dragSnapped = false, paramSnapped = false; // (#2917) one undo step per drag / per number-field drag, not one per frame
 int selNode = -1, selWire = -1;
 std::vector<int> selNodes; // (#2917) box selection: node indices; 2+ of them move and delete as a group
@@ -58,6 +65,10 @@ float popupX = 0.0f, popupY = 0.0f;
 // A joined client's inscription waits for the server's FocusSlot (the acknowledgement, #2595).
 struct Pending { bool on = false; std::string item; uint32_t book = 0; int slot = 0; int msgs0 = 0; double until = 0.0; bool clear = false; } pending;
 int frames = 0, nodesDrawn = 0;
+// (#2920) The right column's tabs: parts, the player's own kept spells (scope 0), the team spellbook (scope 1).
+char keepName[kSpellEntryNameMax + 1] = "";
+int paneWanted = -1;     // a tab to switch to at the next draw (tests), -1 none
+int libraryRows = 0;     // kept spells listed by the last frame
 
 bool AllTokens() { return EnvFlag("RAYLIBGAME_MAGIC_ALL"); }   // as the host's check (hostserver.cpp, spellhost.cpp)
 ImU32 Alpha(ImU32 c, float a) { return (c & 0x00FFFFFFu) | ((ImU32)(((c >> 24) & 255) * a) << 24); }
@@ -250,6 +261,89 @@ bool AddAt(SpellGraph& g, int token, float x, float y) {
     }
     selNode = n; selWire = -1;
     return true;
+}
+
+// ---- Kept spells (#2920) ----
+// The list of a scope as this process has it (a joined client's mirrors of the server's); nullptr: a team list with no team.
+const SpellLibrary* Library(int scope) {
+    if (scope == 0) return &SpellLibrary_Personal(PlayerId_Local());
+    const int team = gNetRole == NetRole::Client ? TeamStore_LocalTeam() : ResearchTab_Team();
+    return team ? &SpellLibrary_Team(team) : nullptr;
+}
+
+const SpellEntry* FindKept(int scope, const std::string& name) {
+    const SpellLibrary* lib = Library(scope);
+    if (!lib) return nullptr;
+    for (const SpellEntry& e : lib->entries) if (e.name == name) return &e;
+    return nullptr;
+}
+
+// Keep (op 0) or remove (op 1): a message on a joined client (a refusal is the server's chat line), else the list directly.
+bool LibraryEdit(int scope, int op, const std::string& name, const std::string& program) {
+    if (gNetRole == NetRole::Client) {
+        if (gNetClient && NetClient_SendSpellLibraryEdit(*gNetClient, scope, op, name, program)) return true;
+        GameUI_Toast("Spell library: not connected.");
+        return false;
+    }
+    if (!Library(scope)) return false;
+    SpellLibrary& lib = scope ? SpellLibrary_Team(ResearchTab_Team()) : SpellLibrary_Personal(PlayerId_Local());
+    const std::string error = op ? SpellLibrary_Remove(lib, name)
+        : SpellLibrary_Put(lib, scope ? kSpellbookTeamMax : kSpellLibraryMax, name, program, SpellLibrary_AuthorName(settings.mpName));
+    if (!error.empty()) GameUI_Toast(TextFormat("Spell library: %s", error.c_str()));
+    return error.empty();
+}
+
+bool KeepDraft(const SpellDraft& d, int scope, const std::string& name) {
+    const std::string program = SpellEditor_ProgramText(d.graph);
+    const std::string clean = SpellLibrary_CleanName(name);
+    return !program.empty() && !clean.empty() && LibraryEdit(scope, 0, clean, program);
+}
+
+// A kept spell replaces the draft (undo brings it back); what is inscribed changes only on Inscribe.
+bool LoadKept(SpellDraft& d, int scope, const std::string& name) {
+    const SpellEntry* e = FindKept(scope, name);
+    if (!e) return false;
+    SpellGraph g = SpellEditor_FromProgram(e->program);
+    if (g.nodes.size() <= 1) { GameUI_Toast("This spell can't be read."); return false; }
+    SpellEditor_Snapshot(d);
+    d.graph = g;
+    selNode = selWire = -1; selNodes.clear(); drag = Drag::None;
+    return true;
+}
+
+// One tab's body: keep the draft under a name; the list, where a click loads and x removes. True: the draft was replaced.
+bool LibraryPane(SpellDraft& d, int scope) {
+    const SpellLibrary* lib = Library(scope);
+    if (!lib) { ImGui::TextWrapped("No team yet."); return false; }
+    const float em = ImGui::GetFontSize();
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##keepname", "a name", keepName, sizeof(keepName));
+    const std::string cleanName = SpellLibrary_CleanName(keepName);
+    const bool replaces = !cleanName.empty() && FindKept(scope, cleanName) != nullptr;
+    ImGui::BeginDisabled(cleanName.empty() || SpellEditor_ProgramText(d.graph).empty());
+    if (ImGui::Button(replaces ? "Replace" : "Keep draft", ImVec2(-1.0f, 0.0f))) KeepDraft(d, scope, keepName);
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("%d of %d", (int)lib->entries.size(), scope ? kSpellbookTeamMax : kSpellLibraryMax);
+    std::string load, remove; // (applied after the loop: both may change the list)
+    for (int i = 0; i < (int)lib->entries.size(); ++i) {
+        const SpellEntry& e = lib->entries[i];
+        ImGui::PushID(i);
+        const ImVec2 p = ImGui::GetCursorScreenPos(), size(std::max(4.0f * em, ImGui::GetContentRegionAvail().x - 1.8f * em), 2.0f * ImGui::GetTextLineHeight());
+        if (ImGui::Selectable("##load", false, 0, size)) load = e.name;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nby %s\nClick: load into the draft.", e.name.c_str(), e.author.c_str());
+        ImDrawList* dl = ImGui::GetWindowDrawList(); // (drawn, not a label: a name may hold "##")
+        dl->PushClipRect(p, ImVec2(p.x + size.x, p.y + size.y), true);
+        dl->AddText(p, ImGui::GetColorU32(ImGuiCol_Text), e.name.c_str());
+        dl->AddText(ImVec2(p.x + em, p.y + ImGui::GetTextLineHeight()), ImGui::GetColorU32(ImGuiCol_TextDisabled), e.author.c_str());
+        dl->PopClipRect();
+        ImGui::SameLine();
+        if (ImGui::Button("x", ImVec2(1.4f * em, 0.0f))) remove = e.name;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove");
+        ImGui::PopID();
+        ++libraryRows;
+    }
+    if (!remove.empty()) LibraryEdit(scope, 1, remove, "");
+    return !load.empty() && LoadKept(d, scope, load);
 }
 
 // ---- The canvas ----
@@ -554,6 +648,7 @@ bool SpellTab_Shown() { return Magic_Enabled(); }
 void SpellTab_Draw() {
     ++frames;
     nodesDrawn = 0;
+    libraryRows = 0;
     if (!SpellHost_EnsureTables()) { ImGui::TextDisabled("Spells are not available."); return; }
     if (Tome_Pages().empty()) Tome_Load();
     PollPending();
@@ -579,7 +674,8 @@ void SpellTab_Draw() {
     const float em = ImGui::GetFontSize(), gap = ImGui::GetStyle().ItemSpacing.x;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float bottomH = std::min(avail.y * 0.25f, 6.0f * ImGui::GetTextLineHeightWithSpacing()), topH = std::max(4.0f * em, avail.y - bottomH - ImGui::GetStyle().ItemSpacing.y);
-    const float leftW = std::clamp(avail.x * 0.2f, 8.0f * em, 12.0f * em), rightW = std::clamp(avail.x * 0.22f, 9.0f * em, 14.0f * em), midW = std::max(6.0f * em, avail.x - leftW - rightW - 2.0f * gap);
+    const float leftW = SpellTab_LeftWidth(avail.x, em), rightW = std::clamp(avail.x * 0.22f, 9.0f * em, 14.0f * em), midW = std::max(6.0f * em, avail.x - leftW - rightW - 2.0f * gap);
+    leftWLast = leftW; leftInnerLast = leftW - 2.0f * ImGui::GetStyle().WindowPadding.x; maxSlotRowLast = 0.0f;
 
     // Left: the focus, its slots, the buttons, the budgets.
     ImGui::BeginChild("spell_left", ImVec2(leftW, topH));
@@ -599,7 +695,9 @@ void SpellTab_Draw() {
             } else if (!program.empty()) name = "(needs your tome)";
         } else name = "(unfinished)";
         const bool dirty = SpellEditor_HasDraft(selItem, selBook, s) && SpellEditor_Dirty(SpellEditor_Draft(selItem, selBook, s, program));
-        if (ImGui::Selectable(TextFormat("%d  %s  %s%s##slot%d", s + 1, name.c_str(), cost.c_str(), dirty ? " *" : "", s), s == selSlot)) Select(selItem, selBook, s);
+        const std::string label = TextFormat("%d  %s  %s%s", s + 1, name.c_str(), cost.c_str(), dirty ? " *" : "");
+        maxSlotRowLast = std::max(maxSlotRowLast, ImGui::CalcTextSize(label.c_str()).x);
+        if (ImGui::Selectable((label + "##slot" + std::to_string(s)).c_str(), s == selSlot)) Select(selItem, selBook, s);
     }
     if (selSlot != std::clamp(selSlot, 0, ft.slots - 1) || draft != CurrentDraft()) { ImGui::EndChild(); return; }   // (another slot: the next frame draws it)
     ImGui::Separator();
@@ -644,10 +742,23 @@ void SpellTab_Draw() {
     ImGui::EndChild();
     ImGui::PopStyleVar();
 
-    // Right: the palette. A click adds the part at the canvas centre.
+    // Right: the palette (a click adds the part at the canvas centre) and the kept spells (#2920).
     ImGui::SameLine();
     ImGui::BeginChild("spell_palette", ImVec2(rightW, topH));
-    if (const int t = Palette(unlocked); t >= 0 && AddAt(draft->graph, t, panX + canvasW * 0.5f, panY + canvasH * 0.5f)) chk = CheckOf(*draft, ft);
+    if (ImGui::BeginTabBar("spell_side")) {
+        static const char* kPanes[] = { "Parts", "Mine", "Team" };
+        for (int pane = 0; pane < 3; ++pane) {
+            if (!ImGui::BeginTabItem(kPanes[pane], nullptr, pane == paneWanted ? ImGuiTabItemFlags_SetSelected : 0)) continue;
+            ImGui::BeginChild("spell_side_body"); // (the list scrolls under the tabs: a scrollbar beside them would hide one)
+            if (pane == 0) {
+                if (const int t = Palette(unlocked); t >= 0 && AddAt(draft->graph, t, panX + canvasW * 0.5f, panY + canvasH * 0.5f)) chk = CheckOf(*draft, ft);
+            } else if (LibraryPane(*draft, pane - 1)) chk = CheckOf(*draft, ft);
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        paneWanted = -1;
+        ImGui::EndTabBar();
+    }
     ImGui::EndChild();
 
     // Bottom: each step's cost and sentence, then the issues (errors first); a click on one centres its part.
@@ -686,6 +797,8 @@ void SpellTab_Draw() {
 int SpellTab_TestFrames() { return frames; }
 int SpellTab_TestNodesDrawn() { return nodesDrawn; }
 void SpellTab_TestCanvasEm(float& w, float& h) { w = canvasW; h = canvasH; }
+void SpellTab_TestLeftFit(float& w, float& inner, float& row) { w = leftWLast; inner = leftInnerLast; row = maxSlotRowLast; }
+float SpellTab_TestLeftWidthAt(float availX, float em) { return SpellTab_LeftWidth(availX, em); }
 bool SpellTab_TestSelect(const std::string& item, uint32_t book, int slot) {
     if (!SpellHost_EnsureTables()) return false;
     const int type = Foci_Find(item);
@@ -729,6 +842,11 @@ bool SpellTab_TestUndo() {   // (#2917) one undo step on the current draft
     SpellDraft* d = CurrentDraft();
     return d && SpellEditor_Undo(*d);
 }
+void SpellTab_TestShowPane(int pane) { paneWanted = pane; }
+int SpellTab_TestLibraryRows() { return libraryRows; }
+bool SpellTab_TestKeep(int scope, const std::string& name) { SpellDraft* d = CurrentDraft(); return d && KeepDraft(*d, scope, name); }
+bool SpellTab_TestLoad(int scope, const std::string& name) { SpellDraft* d = CurrentDraft(); return d && LoadKept(*d, scope, name); }
+bool SpellTab_TestRemove(int scope, const std::string& name) { return LibraryEdit(scope, 1, name, ""); }
 bool SpellTab_TestArrow(int dx, int dy, bool ctrl) { SpellDraft* d = CurrentDraft(); return d && ArrowKey(*d, dx, dy, ctrl); }   // (#2917)
 void SpellTab_TestWheel(float wheel, bool shift, bool ctrl) { const float px = canvasBase * zoom; Wheel(wheel, 0.0f, shift, ctrl, canvasW * px * 0.5f, canvasH * px * 0.5f); } // (#3032)
 void SpellTab_TestView(float& z, float& x, float& y) { z = zoom; x = panX; y = panY; }

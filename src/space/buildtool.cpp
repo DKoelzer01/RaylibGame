@@ -874,6 +874,13 @@ int BuildTool_AutoOrient(int partType, Int3 target) {
 int BuildTool_AimOrient() { return aim.plot || aim.newOrigin.x != 0.0f || aim.newOrigin.y != 0.0f || aim.newOrigin.z != 0.0f ? (int)aim.part.orient : -1; }
 const Plot* BuildTool_AimPlacement(Vector3* newOrigin, Int3* origin) { if (newOrigin) *newOrigin = aim.newOrigin; if (origin) *origin = aim.part.origin; return aim.plot; }
 
+// (#6951) A removed part's own refund: what does not fit drops at the feet, not lost.
+static void GiveRemovedPart(const Part& removed) {
+    const char* item = PartItem(removed);
+    const double left = inventory.addAmount(item, PartCostCount(removed.type));
+    if (left > 0.0 && Combat_Drop(LocalSession(), InvSlot{ item, (int64_t)(left * 100.0 + 0.5) })) inventory.overflowed = false; // (#6951) dropped, not lost: no "lost" toast
+}
+
 static void UpdateBreak(Scene& world, const PlayerInput& in) {
     breakAiming = false;
     Planetoid* body = player.nearest;
@@ -918,7 +925,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
             std::string what;
             for (const auto& [item, n] : Events_MeteoriteLoot()) { inventory.add(item.c_str(), n); what += TextFormat("%s+%d %s", what.empty() ? "" : ", ", n, item.c_str()); } // the authority rolls (#316)
             GameUI_Toast(("The meteorite breaks apart: " + what).c_str());
-        } else if (!terrainTool.creative) inventory.add(PartItem(removed), PartCostCount(removed.type));
+        } else if (!terrainTool.creative) GiveRemovedPart(removed);
         if (std::vector<std::pair<std::string, int>> drops; Structures_BreakLoot(*body, hitPlot->id, part, removed, drops)) { // (#1641 slice 2c) a dungeon urn or crate: its loot
             std::string what;
             for (const auto& [item, n] : drops) { inventory.add(item.c_str(), n); what += std::string(what.empty() ? "" : ", ") + std::to_string(n) + " " + item; }
@@ -929,7 +936,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
         if (const int key = gNetRole != NetRole::Client ? Structures_RiftKeystoneLoose(*body, *hitPlot) : -1; key >= 0) {
             const Part stone = hitPlot->parts[key];
             if (hitPlot->remove(key)) {
-                if (!terrainTool.creative) inventory.add(PartItem(stone), PartCostCount(stone.type));
+                if (!terrainTool.creative) GiveRemovedPart(stone); // (#6951) keystone overflow drops too
                 GameUI_Toast("The keystone falls");
                 Audio_Play(Sfx::KeystoneDrop, 0.6f, 0.6f);
             }
@@ -2583,5 +2590,43 @@ TEST(BuildTool, ResearchTablePlacementCountsArcaneTableOnce) {
     BuildTool_CountArcaneTable(Part{ PartType::Chest, { 0, 0, 0 }, 0, 0 });
     QuestBook_Select(nullptr);
     EXPECT_DOUBLE_EQ(book.counts["arcane_table"], 1.0) << "a chest is not a research table";
+}
+
+// (#7026) restores the globals the full-inventory tests fill, even on an early ASSERT return.
+struct FullInventoryGuard6951 {
+    Inventory savedInventory; DVec3 savedPosition; Planetoid* savedNearest;
+    FullInventoryGuard6951() : savedInventory(inventory), savedPosition(player.position), savedNearest(player.nearest) { Combat_Reset(); }
+    ~FullInventoryGuard6951() { inventory = savedInventory; player.position = savedPosition; player.nearest = savedNearest; Combat_Reset(); }
+};
+
+TEST(BuildTool, RemovedPartOnFullInventoryDropsAtFeet6951) {
+    FullInventoryGuard6951 guard;
+    Planetoid body("unit-ownpart-6951", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    player.nearest = &body;
+    player.position = DVec3{ 0.0, 60000.0, 0.0 };
+    ++inventory.muted; inventory.addAmount("dirt", 1e9); --inventory.muted; // every cell full
+    GiveRemovedPart(Part{ PartType::Chest, { 0, 0, 0 }, 0, 0 });
+    EXPECT_EQ(inventory.count(PartItem(Part{ PartType::Chest, { 0, 0, 0 }, 0, 0 })), 0);
+    EXPECT_FALSE(inventory.overflowed) << "dropped, not lost: no lost toast";
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("unit-ownpart-6951", body.toLocalD(player.position).toFloat(), 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, PartItem(Part{ PartType::Chest, { 0, 0, 0 }, 0, 0 }));
+    EXPECT_EQ(pile[0].centi, (int64_t)PartCostCount(PartType::Chest) * 100);
+}
+
+TEST(BuildTool, KeystoneRefundOnFullInventoryDropsAtFeet6951) { // (#3859) the keystone refund now uses GiveRemovedPart too
+    FullInventoryGuard6951 guard;
+    Planetoid body("unit-keystone-6951", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    player.nearest = &body;
+    player.position = DVec3{ 0.0, 60000.0, 0.0 };
+    ++inventory.muted; inventory.addAmount("dirt", 1e9); --inventory.muted;
+    GiveRemovedPart(Part{ PartType::Arch, { 0, 0, 0 }, 0, 0 });
+    EXPECT_FALSE(inventory.overflowed) << "dropped, not lost: no lost toast";
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("unit-keystone-6951", body.toLocalD(player.position).toFloat(), 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, PartItem(Part{ PartType::Arch, { 0, 0, 0 }, 0, 0 }));
+    EXPECT_EQ(pile[0].centi, (int64_t)PartCostCount(PartType::Arch) * 100);
 }
 #endif

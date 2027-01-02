@@ -14,12 +14,14 @@
 
 constexpr int kSpellLibraryMax = 32;   // GUESS: a player's own entries
 constexpr int kSpellbookTeamMax = 64;  // GUESS: a team's entries
-constexpr int kSpellEntryNameMax = 48; // bytes, of a name and of an author
+constexpr int kSpellEntryNameMax = 24; // bytes, of a name and of an author: TextSafe_MaxBytes(TextKind::Name)
 
 struct SpellEntry { std::string name, program, author; };
 struct SpellLibrary { uint32_t version = 0; std::vector<SpellEntry> entries; };
 
 // "" when done, else why not (nothing changed). The program is stored in its canonical text; the name loses outer spaces.
+std::string SpellLibrary_CleanName(const std::string& name); // the name as stored: sanitized, profanity masked, capped at kSpellEntryNameMax on whole UTF-8 sequences
+std::string SpellLibrary_AuthorName(const std::string& name); // the author as stored: the session name, or "player" when it is empty, over-long or filtered
 std::string SpellLibrary_Put(SpellLibrary& lib, int cap, const std::string& name, const std::string& program, const std::string& author);
 std::string SpellLibrary_Remove(SpellLibrary& lib, const std::string& name);
 // "version <n>" and one "spell<TAB>program<TAB>author<TAB>name" line an entry; "" for a list never written.

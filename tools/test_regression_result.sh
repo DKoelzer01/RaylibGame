@@ -4,6 +4,7 @@
 # tools/ scripts), against a fake EXE chosen by argument:
 #   --test-gravity -> exit 139 (signal), --test-mantle -> exit 124 (timeout),
 #   --test-precision -> exit 0 with no result line (no verdict),
+#   --test-moon    -> prints an early bench PASS line, then a "bench: cap 600 s:" line, exit 0 (cut by the cap),
 #   --test-net     -> prints a bench SKIP line, exit 0,
 #   other --test-* -> prints a bench PASS line, exit 0; a run with no
 #   --test- flag (a perf bench) exits 0 with no result line.
@@ -16,7 +17,7 @@ cat > "$tmp/fake.exe" <<'EOF'
 for a in "$@"; do case "$a" in
     --test-gravity) exit 139 ;;
     --test-mantle)  exit 124 ;;
-    --test-moon)    echo "bench: fake moon -> PASS"; exit 0 ;;
+    --test-moon)    echo "bench: fake moon -> PASS"; echo "bench: cap 600 s: test started: yes (600.0 s ago)"; exit 0 ;;
     --test-net)     echo "bench: fake net -> SKIP"; exit 0 ;;
     --test-precision) exit 0 ;;
     --test-*)       echo "bench: fake $a -> PASS"; exit 0 ;;
@@ -33,9 +34,10 @@ check() { # description, grep pattern
 check "crash counts as FAIL (exit 139)" '--test-gravity -> FAIL (exit 139)'
 check "timeout counts as FAIL (exit 124)" '--test-mantle -> FAIL (exit 124)'
 check "PASS line still counted" 'bench: fake moon -> PASS'
+check "early PASS then cap counts as FAIL (time cap, not finished)" '--test-moon -> FAIL (time cap, not finished)'
 check "SKIP line still counted" 'bench: fake net -> SKIP'
 check "silent --test- run counts as FAIL (no verdict)" '--test-precision -> FAIL (no verdict)'
-if grep -qE '=== regression \(planet --only headless\): [0-9]+ PASS, 3 FAIL, 1 SKIP' "$tmp/out"; then echo "ok: totals show 3 FAIL and 1 SKIP"; else echo "NOT OK: totals do not show 3 FAIL and 1 SKIP"; fail=1; fi
+if grep -qE '=== regression \(planet --only headless\): [0-9]+ PASS, 4 FAIL, 1 SKIP' "$tmp/out"; then echo "ok: totals show 4 FAIL and 1 SKIP"; else echo "NOT OK: totals do not show 4 FAIL and 1 SKIP"; fail=1; fi
 # The final FAIL dump repeats the live lines, so count distinct lines.
 if [ "$(grep 'FAIL (exit' "$tmp/out" | sort -u | wc -l)" -eq 2 ]; then echo "ok: exactly 2 distinct exit FAIL lines"; else echo "NOT OK: expected exactly 2 distinct 'FAIL (exit' lines"; fail=1; fi
 if [ "$rc" -ne 0 ]; then echo "ok: regression.sh exits non-zero"; else echo "NOT OK: regression.sh exited 0"; fail=1; fi

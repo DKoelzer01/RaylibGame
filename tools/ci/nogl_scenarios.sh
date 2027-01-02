@@ -10,6 +10,7 @@
 # fx, local) and minus tools/ci/nogl_exclude.txt (scenarios that need the GPU path). Shards take every COUNT-th name
 # of the sorted list, so a new scenario lands in one shard without reshuffling the rest much.
 set -uo pipefail
+started=$(date +%s) # (#7036) cap base
 game="$1"; shift
 here="$(cd "$(dirname "$0")" && pwd)"
 export RAYLIBGAME_NO_GL=1
@@ -25,8 +26,18 @@ pick="$(echo "$names" | awk -v s="$shard" -v c="$count" '(NR - 1) % c == s - 1' 
 [ -n "$pick" ] || { echo "nogl: shard $shard of $count is empty"; exit 0; }
 echo "nogl: shard $shard of $count: $(echo "$pick" | tr ',' '\n' | wc -l) of $(echo "$names" | wc -l) scenarios"
 mkdir -p "$out"
-"$game" --scenario "$pick" --scenario-no-record --scenario-out "$out" > "$out/run.log" 2>&1
+budget=$(( ${NOGL_TIMEOUT:-930} - ($(date +%s) - started) )); [ "$budget" -lt 1 ] && budget=1
+game_start=$(date +%s)
+timeout --signal=TERM --kill-after=10 "$budget" "$game" --scenario "$pick" --scenario-no-record --scenario-out "$out" > "$out/run.log" 2>&1
 rc=$?
+if [ "$rc" = 124 ]; then
+    ran=$(( $(date +%s) - game_start ))
+    verdicts=$(grep -cE -- '^scenario: [^ ]+ -> ' "$out/run.log" || true)
+    picked_n=$(echo "$pick" | tr ',' '\n' | grep -c .)
+    running=$(awk '/^scenario: === [^ ]+$/ { cur = $3 } /^scenario: [^ ]+ -> / { if ($2 == cur) cur = "" } END { print cur }' "$out/run.log")
+    echo "nogl: timeout after ${ran}s: $verdicts of $picked_n scenarios with a verdict, still running: ${running:-unknown} (cap ${NOGL_TIMEOUT:-930}s)"
+    exit 1
+fi
 grep -E -- '^scenario: [^ ]+ -> ' "$out/run.log"
 passes="$(grep -cE -- '^scenario: [^ ]+ -> PASS' "$out/run.log" || true)"
 # (#2123) Each failure, "known (#N)" when it matches a "(nogl only)" line of known_failures.txt (this checkout's plus staging's; #2469),

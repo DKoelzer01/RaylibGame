@@ -44,7 +44,8 @@ DEFAULT | tag:world
 # The player, its frames and flight.
 ^src/(engine|space)/(player[a-z]*|frames|bodyframes|physics[a-z]*|orbit[a-z]*|rocket[a-z]*|ship[a-z]*|world)\.(h|cpp)$ | tag:frames,tag:world
 # Multiplayer and the server.
-^src/(engine|space)/(net[a-z]*|hostserver|hostprocess|serveradmin|claims|mpbots|gamesave)\.(h|cpp)$|^tools/test_(server|join)\.sh$ | SERVER,tag:world
+^tools/(test_server|test_join|join_verdict)\.sh$ | SERVER
+^src/(engine|space)/(net[a-z]*|hostserver|hostprocess|serveradmin|claims|mpbots|gamesave)\.(h|cpp)$ | SERVER,tag:world
 # The HUD and the maps.
 ^src/space/(navigation|mapfeatures|gameui|hotbar|statusbar|uipalette|itemicons)\.(h|cpp)$|^resources/data/map_colours | ui/map-live,ui/status-bar
 # (#3699) The save/reload region checksum gate.
@@ -55,7 +56,7 @@ DEFAULT | tag:world
 ^src/space/(farming|fishing|crops|foods|trapping|toolwear)\.(h|cpp)$ | tag:craft,tag:world
 ^src/space/(magic[a-z_]*|mana[a-z_]*|potions|tome[a-z_]*|aspects|burden)\.(h|cpp)$ | tag:craft,tag:skills
 # The spell editor and its HUD line (#2598).
-^src/space/(spelleditor|spelltab|spellstyle|spellicons)\.(h|cpp)$ | ui/spell-editor
+^src/space/(spelleditor|spelltab|spellstyle|spellicons)\.(h|cpp)$ | ui/spell-editor,ui/spell-library
 ^src/space/storage\.(h|cpp)$ | tag:factory,tag:craft
 # Suits, stations and ships.
 ^src/space/(suit[a-z_]*|ship_parts|station|telescope)\.(h|cpp)$ | tag:frames,tag:craft
