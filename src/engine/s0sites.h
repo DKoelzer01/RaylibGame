@@ -195,12 +195,13 @@ int32_t DischargeWidthMm(int32_t widthMm, int32_t carvedUm);
 int64_t RiverMm3s(int32_t widthMm, int32_t carvedUm);
 
 // Water made and unmade, over every window so far.
-// totalUm() == generated + sourced - sunk - seaSunk - leftEdges - evaporated + edits.
+// totalUm() == generated + sourced - sunk - seaSunk - lakeSunk - leftEdges - evaporated + edits.
 struct Ledger {
     int64_t generated = 0;  // put into columns on their first visit
     int64_t sourced = 0, sunk = 0, leftEdges = 0, evaporated = 0;
     int64_t edits = 0;      // drops (receiveDrop)
     int64_t seaSunk = 0;    // (#6417) taken by the sea where it stood too high; a save holds it within sunk
+    int64_t lakeSunk = 0;   // taken by a generated lake where it stood too high; a save holds it within sunk
 };
 
 // (#5991) The bed and generated water of a region's source, a chunk at a time, kept: the source gives the same ones every
@@ -412,6 +413,7 @@ private:
             int32_t depthUm = 0;      // its generated water
             bool river = false, underSea = false; // Column::underSea
             int32_t cutUm = 0;                    // Column::cutUm
+            bool pond = false;                    // Column::pond
         };
         std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
@@ -531,6 +533,8 @@ private:
     void evenEdge();
     void sinkSea(); // (#6417) see kSeaSinkUm
     void sourceSea(); // (#6433)
+    void sinkLake();
+    void sourceLake();
     void findEnclosed();
     Outside outside(int k) const;
     int neighbour(int k, int side) const; // -1: off `land`

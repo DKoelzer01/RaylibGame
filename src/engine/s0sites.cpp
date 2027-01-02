@@ -405,7 +405,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         for (int j = std::max(y0, cy * kChunk); j < std::min(y1, (cy + 1) * kChunk); ++j)
             for (int i = std::max(x0, cx * kChunk); i < std::min(x1, (cx + 1) * kChunk); ++i) {
                 const Column& c = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
-                land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea, c.cutUm };
+                land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea, c.cutUm, c.pond };
             }
     }
 
@@ -2181,6 +2181,7 @@ std::shared_ptr<Motion> Site::captureMotion() const {
     // what a load leaves out of the store (plain columns) is not generated there until a window brings it in again
     Ledger p = past;
     p.sunk += p.seaSunk; // (#6417) the save's format has one sink
+    p.sunk += p.lakeSunk; // a save holds lakeSunk within sunk too
     for (const auto& [key, t] : store) {
         const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
         for (int c = 0; c < 256; ++c)
@@ -2750,6 +2751,8 @@ bool Site::tick() {
     if (enclosedStale && cfg.seaUm != INT64_MIN) findEnclosed();
     sinkSea();
     sourceSea();
+    sinkLake();
+    sourceLake();
     if (ticked % kDepthCheckTicks == 0) checkDepth();
     return true;
 }
@@ -2797,7 +2800,7 @@ void Site::findEnclosed() {
                     for (int j = std::max(y0, cy * kChunk); j < std::min(y0 + ny, (cy + 1) * kChunk); ++j)
                         for (int i = std::max(x0, cx * kChunk); i < std::min(x0 + nx, (cx + 1) * kChunk); ++i) {
                             const Column& c = buf[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
-                            rectLand[(size_t)(j - y0) * nx + (i - x0)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea, c.cutUm };
+                            rectLand[(size_t)(j - y0) * nx + (i - x0)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea, c.cutUm, c.pond };
                         }
                 }
         }
@@ -2942,6 +2945,47 @@ void Site::sourceSea() {
             const int64_t surface = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]);
             if (surface >= cfg.seaUm - kEvenUm || edits.hasParts(ox + x, oy + y)) continue;
             sourceUm(ox + x, oy + y, std::min(kSeaSinkUm, cfg.seaUm - kEvenUm - surface));
+        }
+}
+
+// The mirror of sinkSea() for a generated lake: what stands over its own level goes away again, at the same rate and on the
+// same kind of columns. Ledger::lakeSunk books it; a pond is finite water, not held, so it is not a lake here.
+void Site::sinkLake() {
+    const int W = cfg.window, L = W + 2 * kEdgeReach;
+    for (int y = (int)(h->tickNo() % kSeaSlices); y < W; y += kSeaSlices)
+        for (int x = 0; x < W; ++x) {
+            const size_t q = (size_t)y * W + x;
+            const Built::Land& l = land[(size_t)(y + kEdgeReach) * L + x + kEdgeReach];
+            const int64_t target = l.ground.bedUm + l.depthUm;
+            if (wall[q] || (!enclosed.empty() && enclosed[q]) || river[q] || l.cutUm != 0 || l.depthUm <= 0 || l.pond ||
+                (cfg.seaUm != INT64_MIN && std::abs(target - cfg.seaUm) <= 10000) ||
+                trueUm[q] != std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
+            const int64_t in = h->columnWaterUm(x, y) + counted[q];
+            if (in == 0) continue;
+            const int64_t surface = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]);
+            if (surface - target <= kEvenUm || edits.hasParts(ox + x, oy + y)) continue;
+            const int64_t got = takeAt(ox + x, oy + y, std::min({ surface - target, kSeaSinkUm, in }));
+            past.edits += got;
+            past.lakeSunk += got;
+        }
+}
+
+// The mirror of sourceSea() for a generated lake: lake water that stands low is supplied from below, up to its own level, at
+// the same rate and on the same columns. Ledger::sourced books it.
+void Site::sourceLake() {
+    const int W = cfg.window, L = W + 2 * kEdgeReach;
+    for (int y = (int)(h->tickNo() % kSeaSlices); y < W; y += kSeaSlices)
+        for (int x = 0; x < W; ++x) {
+            const size_t q = (size_t)y * W + x;
+            const Built::Land& l = land[(size_t)(y + kEdgeReach) * L + x + kEdgeReach];
+            const int64_t target = l.ground.bedUm + l.depthUm;
+            if (wall[q] || (!enclosed.empty() && enclosed[q]) || river[q] || l.cutUm != 0 || l.depthUm <= 0 || l.pond ||
+                (cfg.seaUm != INT64_MIN && std::abs(target - cfg.seaUm) <= 10000) ||
+                trueUm[q] != std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
+            const int64_t in = h->columnWaterUm(x, y) + counted[q];
+            const int64_t surface = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]);
+            if (surface >= target - kEvenUm || edits.hasParts(ox + x, oy + y)) continue;
+            sourceUm(ox + x, oy + y, std::min(kSeaSinkUm, target - kEvenUm - surface));
         }
 }
 
@@ -3706,7 +3750,7 @@ int64_t Site::totalUm() const {
 
 int64_t Site::massErrorUm() const {
     const Ledger l = ledger();
-    return totalUm() - (l.generated + l.sourced - l.sunk - l.seaSunk - l.leftEdges - l.evaporated + l.edits);
+    return totalUm() - (l.generated + l.sourced - l.sunk - l.seaSunk - l.lakeSunk - l.leftEdges - l.evaporated + l.edits);
 }
 
 std::map<uint32_t, Site::Tile> Site::savedTiles() const {
@@ -3738,7 +3782,9 @@ std::map<uint32_t, Site::Tile> Site::savedTiles() const {
 Ledger Site::savedLedger() const {
     Ledger l = ledger();
     l.sunk += l.seaSunk; // (#6417) the save's format has one sink
+    l.sunk += l.lakeSunk;
     l.seaSunk = 0;
+    l.lakeSunk = 0;
     l.edits += savedTotalUm() - totalUm();
     return l;
 }
@@ -3854,6 +3900,7 @@ int64_t Site::writeSave(s0save::Io& io) {
         }
         l = ledger();
         l.sunk += l.seaSunk; // (#6417) the save's format has one sink
+        l.sunk += l.lakeSunk;
         if (h)
             for (const Drop& d : dropped)
                 if (d.apply >= h->tickNo()) l.edits += (int64_t)(d.i1 - d.i0 + 1) * (d.j1 - d.j0 + 1) * d.depthUm;
@@ -6859,6 +6906,144 @@ TEST(S0Sites, EnclosedSeaIsSuppliedFromBelow) {
     EXPECT_GT(s.ledger().sourced, 0);
     EXPECT_GT(basin, 0);
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, GeneratedLakeTakesAwayWaterOverItsLevel) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    auto src = std::make_shared<FnSource>([](int i, int j) {
+        return i >= 20 && i < 44 && j >= 20 && j < 44 ? Ground(1 * kM, 3 * kM) : Ground(6 * kM);
+    });
+    Site s(c, src);
+    s.update(32, 32);
+    ASSERT_TRUE(s.window());
+    for (int j = 20; j < 44; ++j)
+        for (int i = 20; i < 44; ++i) s.pourUm(i, j, 100000);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().lakeSunk, 0);
+    for (int t = 0; t < 800; ++t) ASSERT_TRUE(s.tick());
+    int64_t sum = 0;
+    for (int j = 20; j < 44; ++j)
+        for (int i = 20; i < 44; ++i) sum += s.waterUm(i, j);
+    EXPECT_GE(sum, 24 * 24 * (3 * kM - 2 * s0sites::kEvenUm));
+    EXPECT_LE(sum, 24 * 24 * (3 * kM + 2 * s0sites::kEvenUm));
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, GeneratedLakeIsSuppliedFromBelowAndAPondIsNot) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    {
+        Site s(c, std::make_shared<FnSource>([](int i, int j) {
+            return i >= 20 && i < 44 && j >= 20 && j < 44 ? Ground(1 * kM, 3 * kM) : Ground(6 * kM);
+        }));
+        s.update(32, 32);
+        ASSERT_TRUE(s.window());
+        for (int j = 20; j < 44; ++j)
+            for (int i = 20; i < 44; ++i) s.takeUm(i, j, 10 * kM);
+        for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+        EXPECT_GT(s.ledger().sourced, 0);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+    {
+        Site s(c, std::make_shared<FnSource>([](int i, int j) {
+            return i >= 20 && i < 44 && j >= 20 && j < 44 ? Ground(1 * kM, 500000) : Ground(6 * kM);
+        }));
+        s.update(32, 32);
+        ASSERT_TRUE(s.window());
+        for (int j = 20; j < 44; ++j)
+            for (int i = 20; i < 44; ++i) s.takeUm(i, j, 10 * kM);
+        for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+        EXPECT_GT(s.ledger().sourced, 0);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+    {
+        Site s(c, std::make_shared<FnSource>([](int i, int j) {
+            if (i >= 20 && i < 44 && j >= 20 && j < 44) {
+                Column col = Ground(1 * kM, 3 * kM);
+                col.pond = true;
+                return col;
+            }
+            return Ground(6 * kM);
+        }));
+        s.update(32, 32);
+        ASSERT_TRUE(s.window());
+        for (int j = 20; j < 44; ++j)
+            for (int i = 20; i < 44; ++i) s.takeUm(i, j, 10 * kM);
+        for (int j = 20; j < 44; ++j)
+            for (int i = 20; i < 44; ++i) s.pourUm(i, j, 100000);
+        for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+        EXPECT_EQ(s.ledger().sourced, 0);
+        EXPECT_EQ(s.ledger().lakeSunk, 0);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
+TEST(S0Sites, PartialLakeFillDoesNotRaiseTheLake) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        return i >= 20 && i < 44 && j >= 20 && j < 44 ? Ground(1 * kM, 3 * kM) : Ground(6 * kM);
+    }));
+    s.update(32, 32);
+    ASSERT_TRUE(s.window());
+    for (int j = 20; j < 44; ++j)
+        for (int i = 20; i < 32; ++i) s.takeUm(i, j, 10 * kM);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    for (int j = 20; j < 32; ++j)
+        for (int i = 32; i < 44; ++i)
+            EXPECT_LE(s.waterUm(i, j), 3 * kM + 2 * s0sites::kEvenUm);
+    EXPECT_GT(s.ledger().sourced, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, ACutLakeKeepsFlowing) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        if (i >= 20 && i < 44 && j >= 20 && j < 44) {
+            Column col = Ground(1 * kM, 3 * kM);
+            col.cutUm = 1 * kM;
+            col.naturalDepthUm = 3 * kM;
+            return col;
+        }
+        return Ground(6 * kM);
+    }));
+    s.update(32, 32);
+    ASSERT_TRUE(s.window());
+    for (int j = 20; j < 44; ++j)
+        for (int i = 20; i < 44; ++i) s.pourUm(i, j, 100000);
+    for (int t = 0; t < 4 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_EQ(s.ledger().lakeSunk, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, ASaveAfterTheLakeSankKeepsTheLedger) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    auto src = std::make_shared<FnSource>([](int i, int j) {
+        return i >= 20 && i < 44 && j >= 20 && j < 44 ? Ground(1 * kM, 3 * kM) : Ground(6 * kM);
+    });
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "s0sites-ASaveAfterTheLakeSankKeepsTheLedger";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string path = s0save::PathFor((dir / "world.sav").string());
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    ASSERT_TRUE(s.window());
+    for (int j = 20; j < 44; ++j)
+        for (int i = 20; i < 44; ++i) s.pourUm(i, j, 100000);
+    for (int t = 0; t < 40; ++t) ASSERT_TRUE(s.tick());
+    ASSERT_GT(s.ledger().lakeSunk, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(path, from));
+    ASSERT_EQ(s0save::Load(path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.ledger().sunk, s.ledger().sunk + s.ledger().lakeSunk);
+    EXPECT_EQ(b.ledger().lakeSunk, 0);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    b.update(32, 32);
+    EXPECT_EQ(b.massErrorUm(), 0);
 }
 
 // (#6433) A basin the player walled off, pumped dry, is not supplied from below: whether the walls were there when the
