@@ -1,6 +1,7 @@
 // sky/half-res-views (#4884): captures and times the half-resolution sky for on/off pixel comparison. The run sets the sky
 // switch; the scenario only holds fixed views at fixed sun elevations and reports frame and sky-pass times (metrics only).
 #include "scenario.h"
+#include "menus.h"
 #include "profiler.h"
 #include "trees.h"
 #include "world.h"
@@ -114,4 +115,28 @@ SCENARIO("sky/half-res-views") {
             c.camera(eye, Vector3Add(eye, Vector3Add(Vector3Scale(up, 12.0f), Vector3Scale(ax, 30.0f))), up);
         }
     });
+    // (#4884) TAA turn: the same fixed eye as "sky noon", but the target rotates about up at a steady
+    // 0.02 rad/frame after 12 settle frames, and one grab mid-turn. Angle comes from c.frame, never c.t,
+    // so the grab frame has the same angle in the off and on runs.
+    {
+        auto startFrame = std::make_shared<long>(-1);
+        s.step("sky turn", 900.0, [startFrame](ScenarioCtx& c) {
+            const GameSettings saved = settings;
+            settings.antiAliasing = 4; // TAA
+            Settings_ApplyGraphics();
+            const float a = 45.0f * DEG2RAD;
+            c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(up, sinf(a)), Vector3Scale(ax, cosf(a)))));
+            if (*startFrame < 0) *startFrame = c.frame;
+            const long elapsed = c.frame - *startFrame;
+            const float angle = elapsed < 12 ? 0.0f : (float)(elapsed - 12) * 0.02f;
+            const Vector3 eye = Vector3Scale(up, groundR + 2.0f);
+            c.camera(eye, Vector3Add(eye, Vector3Scale(Vector3RotateByAxisAngle(ax, up, angle), 200.0f)), up);
+            if (elapsed < 36) return false;
+            c.grab("sky turn");
+            c.keepCapture("TAA mid-turn against sky and ridges, for an off/on pair");
+            settings = saved;
+            Settings_ApplyGraphics();
+            return true;
+        });
+    }
 }
