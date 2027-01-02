@@ -338,6 +338,47 @@ SpellGraph SpellEditor_FromProgram(const std::string& program) {
 
 std::string SpellEditor_ProgramText(const SpellGraph& g) { return g.nodes.size() <= 1 && g.wires.empty() ? std::string() : SpellGraph_Text(g); }
 
+bool SpellEditor_InsertGraph(SpellGraph& dest, const SpellGraph& source, std::string* why) {
+    auto refuse = [&](const char* msg) { if (why) *why = msg; return false; };
+    const auto& all = SpellTokens_All();
+    auto isRoot = [&](const SpellGraph& g) { return !g.nodes.empty() && g.nodes[0].token >= 0 && g.nodes[0].token < (int)all.size() && all[g.nodes[0].token].cls == TokenClass::Root; };
+    if (!isRoot(dest) || source.nodes.size() < 2 || !isRoot(source)) return refuse("This spell can't be read.");
+    // Distinct source root pins, ascending, take dest's free root pins (0..7, no wire from 0) in ascending order.
+    std::vector<int> srcPins;
+    for (const GraphWire& w : source.wires) if (w.from == 0 && std::find(srcPins.begin(), srcPins.end(), w.pin) == srcPins.end()) srcPins.push_back(w.pin);
+    std::sort(srcPins.begin(), srcPins.end());
+    std::vector<int> freePins;
+    for (int p = 0; p < kGraphMaxPins; ++p) { bool used = false; for (const GraphWire& w : dest.wires) if (w.from == 0 && w.pin == p) used = true; if (!used) freePins.push_back(p); }
+    if (srcPins.size() > freePins.size()) return refuse("No free Cast pin for the inserted spell's steps.");
+    std::map<int, int> pinMap;
+    for (size_t i = 0; i < srcPins.size(); ++i) pinMap[srcPins[i]] = freePins[i];
+    SpellGraph cand = dest;
+    const int offset = (int)dest.nodes.size();
+    for (size_t i = 1; i < source.nodes.size(); ++i) { GraphNode nd; nd.token = source.nodes[i].token; nd.param = source.nodes[i].param; nd.x = -1; nd.y = -1; cand.nodes.push_back(nd); }
+    const int shift = offset - 1;   // source node i (i >= 1) lands at dest index i + shift: the source root is not copied
+    for (const GraphWire& w : source.wires) {
+        GraphWire nw;
+        nw.from = w.from == 0 ? 0 : w.from + shift;
+        nw.pin = w.from == 0 ? pinMap[w.pin] : w.pin;
+        nw.to = w.to + shift;
+        cand.wires.push_back(nw);
+    }
+    if ((int)cand.nodes.size() > kGraphMaxNodes || (int)cand.wires.size() > kGraphMaxWires || SpellGraph_Text(cand).size() > kGraphMaxChars) return refuse("The inserted spell is too large for this spell.");
+    dest = cand;
+    SpellEditor_Layout(dest);   // only the x<0 inserted nodes move
+    return true;
+}
+
+bool SpellEditor_Insert(SpellDraft& d, const std::string& program, std::string* why) {
+    SpellGraph source = SpellEditor_FromProgram(program);
+    if (source.nodes.size() <= 1) { if (why) *why = "This spell can't be read."; return false; }
+    SpellGraph cand = d.graph;
+    if (!SpellEditor_InsertGraph(cand, source, why)) return false;
+    SpellEditor_Snapshot(d);
+    d.graph = cand;
+    return true;
+}
+
 std::vector<bool> SpellEditor_CycleWires(const SpellGraph& g) {
     const int n = (int)g.nodes.size();
     std::vector<bool> out(g.wires.size(), false);
@@ -1062,6 +1103,49 @@ TEST(SpellEditor, NeighbourNodeFollowsTheArrow) {
     EXPECT_EQ(SpellEditor_NeighbourNode(g, 0, -1, 0), -1); // node 4 has no position
     EXPECT_EQ(SpellEditor_NeighbourNode(g, -1, 1, 0), 0);  // nothing selected: the root
     EXPECT_EQ(SpellEditor_NeighbourNode(SpellGraph{}, -1, 1, 0), -1);
+}
+
+TEST(SpellEditor, InsertAppendsStepsOntoFreeRootPins) {
+    Tables();
+    const std::string starter = SpellGraph_Text(SpellEditor_FromProgram(SpellGraph_Text(SpellGraph_Starter())));
+    SpellDraft& d = SpellEditor_Draft("wand", 0, 0, starter);
+    EXPECT_EQ(d.graph.nodes.size(), 3u);
+    std::string why;
+    ASSERT_TRUE(SpellEditor_Insert(d, "g1/rt@1_4,se@11_4,he@21_4/0.0-1,1.0-2", &why)) << why;
+    EXPECT_EQ(d.graph.nodes.size(), 5u);   // the starter's 3 + the 2 inserted steps (the source root is not copied)
+    EXPECT_EQ(d.graph.wires.size(), 4u);
+    bool onPin1 = false;
+    for (const GraphWire& w : d.graph.wires) if (w.from == 0 && w.pin == 1) onPin1 = true;
+    EXPECT_TRUE(onPin1) << "the inserted step lands on the first free root pin, 1";
+    EXPECT_TRUE(SpellEditor_Check(d.graph, Focus("wand"), nullptr).ok);
+    EXPECT_TRUE(SpellEditor_Undo(d));
+    EXPECT_EQ(SpellEditor_ProgramText(d.graph), starter);
+}
+
+TEST(SpellEditor, InsertOverTheLimitRefusesUnchanged) {
+    Tables();
+    SpellDraft& d = SpellEditor_Draft("wand", 0, 0, "");
+    while ((int)d.graph.nodes.size() < 31) ASSERT_GT(SpellEditor_AddNode(d.graph, T("burn"), 30, 30), 0);
+    const std::string before = SpellEditor_ProgramText(d.graph);
+    const size_t undoSize = d.undo.size();
+    std::string why;
+    EXPECT_FALSE(SpellEditor_Insert(d, "g1/rt@1_4,se@11_4,he@21_4/0.0-1,1.0-2", &why));
+    EXPECT_NE(why.find("too large"), std::string::npos) << why;
+    EXPECT_EQ(SpellEditor_ProgramText(d.graph), before);
+    EXPECT_EQ(d.undo.size(), undoSize);
+}
+
+TEST(SpellEditor, InsertOwnTextDuplicatesSteps) {
+    Tables();
+    const std::string starter = SpellGraph_Text(SpellEditor_FromProgram(SpellGraph_Text(SpellGraph_Starter())));
+    SpellDraft& d = SpellEditor_Draft("wand", 0, 0, starter);
+    ASSERT_EQ(d.graph.nodes.size(), 3u);
+    std::string why;
+    ASSERT_TRUE(SpellEditor_Insert(d, starter, &why)) << why;
+    EXPECT_EQ(d.graph.nodes.size(), 5u) << "3 + (3 - 1): the steps double, the root does not";
+    EXPECT_EQ(d.graph.wires.size(), 4u);
+    EXPECT_TRUE(SpellEditor_Undo(d));
+    EXPECT_EQ(SpellEditor_ProgramText(d.graph), starter);
 }
 
 #endif

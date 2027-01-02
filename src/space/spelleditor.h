@@ -74,6 +74,8 @@ const std::vector<SpellTemplate>& SpellEditor_Templates();
 SpellGraph SpellEditor_FromProgram(const std::string& program);
 // What Inscribe sends: the canonical text; "" for the root alone (an empty slot).
 std::string SpellEditor_ProgramText(const SpellGraph& g);
+// Copy the steps of source (its nodes 1..) onto dest's root, on dest's free Cast pins; dest unchanged on refusal.
+bool SpellEditor_InsertGraph(SpellGraph& dest, const SpellGraph& source, std::string* why = nullptr);
 // Per wire: is it part of a loop (drawn red)? A graph may hold one while it is edited; it cannot be inscribed.
 std::vector<bool> SpellEditor_CycleWires(const SpellGraph& g);
 
@@ -119,6 +121,8 @@ SpellDraft& SpellEditor_Draft(const std::string& item, uint32_t book, int slot, 
 bool SpellEditor_HasDraft(const std::string& item, uint32_t book, int slot);
 bool SpellEditor_Dirty(const SpellDraft& d);                 // differs from what is inscribed
 constexpr int kEditorUndoMax = 50;
+// Insert a program's steps into a draft; one undo entry on success, nothing on refusal.
+bool SpellEditor_Insert(SpellDraft& d, const std::string& program, std::string* why = nullptr);
 void SpellEditor_Snapshot(SpellDraft& d);
 bool SpellEditor_Undo(SpellDraft& d);
 bool SpellEditor_Redo(SpellDraft& d);
