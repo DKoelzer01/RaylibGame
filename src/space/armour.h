@@ -33,17 +33,26 @@ struct ArmourStatBlock {
     bool valid = false;
     float flat = 0.0f;
     float res[(int)DamageType::Count] = {};
+    float resBonus[(int)DamageType::Count] = {}; // (#3687) the part of res from affixes and uniques: it may pass the soft cap
     float poise = 0.0f, weight = 0.0f;
     int durability = 0, wear = 0;
+    int heat = 0; // (#3668) depth heat rating from the depth_heat affix
+    bool gasFilter = false; // (#3668) the gas_filter affix
+    bool vacuum = false; // (#3668) the vacuum_seal affix
+    float coldRelief = 0.0f; // (#3668) cold_share affix on this piece: share of the cold's extra hunger removed
     bool broken() const { return valid && wear >= durability; }
 };
 
 // Worn pieces: the class id and the copy's record per slot ("" = empty).
 struct ArmourWorn { std::string id[kArmourSlots], data[kArmourSlots]; };
 
-struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; };
+struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; int heat = 0; bool gasFilter = false; bool vacuum = false; float coldShare = 1.0f; }; // heat: the best piece's, no stacking; gasFilter: any piece has it; vacuum: any piece has it; coldShare: 1 - capped total coldRelief, never below 1 - kColdReliefCap
 
 namespace ArmourTune {
+    // (#3687) Resistance caps: materials alone stop at the soft cap; affixes, uniques, perks (and later wards) add past it,
+    // up to the hard cap.
+    constexpr float kColdReliefCap = 0.5f; // (#3668) GUESS: all cold_share pieces together remove at most half the cold's extra hunger
+    constexpr float kResistSoftCap = 0.75f;
     constexpr float kResistCap = 0.95f, kLightMaxKg = 15.0f, kMediumMaxKg = 25.0f, kStaminaMedium = 1.25f, kStaminaHeavy = 1.6f;
     constexpr float kSlotShare[kArmourSlots] = { 0.15f, 0.40f, 0.30f, 0.15f }; // GUESS: head, chest, legs, feet; they sum to 1
 }
@@ -71,7 +80,7 @@ Resistances Armour_SetResist(const std::string& set);     // Armour_Totals of th
 ArmourTotals Armour_Totals(const ArmourWorn& w);
 LoadClass Armour_LoadClassOf(float kg);          // kg < kLightMaxKg Light, < kMediumMaxKg Medium, else Heavy
 float Armour_StaminaScale(LoadClass c);          // 1.0, kStaminaMedium, kStaminaHeavy
-void Armour_AddWear(ArmourWorn& w, int strokes); // every worn piece wears (a hit taken); a worn-out piece stays worn and protects nothing
+bool Armour_AddWear(ArmourWorn& w, int strokes); // every worn piece wears (a hit taken); a worn-out piece stays worn and protects nothing. True: a piece broke now
 
 // Wear a piece from the bag (the copy with exactly this record); a worn piece goes back into the bag (a swap: the freed cell is
 // taken). False if it is no armour or not in the bag. TakeOff refuses (false, the piece stays worn) when the bag has no free cell.

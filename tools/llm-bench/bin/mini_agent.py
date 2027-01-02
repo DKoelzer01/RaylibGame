@@ -76,6 +76,21 @@ def rules_block(spec):
     return m.group(1).strip() if m else ""
 
 
+def sampling_params(env=None):
+    """(#2972) the sampling the agent sends: temperature TEMPERATURE, unless LLM_SAMPLING holds a JSON object, whose
+    keys (temperature, top_p, top_k, min_p, presence_penalty, ...) replace or add to it. The caller picks the settings
+    for its model; invalid JSON or a non-object keeps the default."""
+    env = os.environ if env is None else env
+    params = {"temperature": TEMPERATURE}
+    try:
+        extra = json.loads(env.get("LLM_SAMPLING", ""))
+    except ValueError:
+        extra = None
+    if isinstance(extra, dict):
+        params.update(extra)
+    return params
+
+
 class Agent:
     def __init__(self, a):
         self.a = a
@@ -300,7 +315,7 @@ class Agent:
     def chat(self, messages):
         self.log_call(messages)
         # 6144: room for a ~60-line write or edit plus the model's thinking (2048 cut long tool calls off, #2214)
-        body = {"model": self.a.model, "messages": messages, "tools": TOOLS, "temperature": TEMPERATURE, "max_tokens": MAX_TOKENS}
+        body = {**sampling_params(), "model": self.a.model, "messages": messages, "tools": TOOLS, "max_tokens": MAX_TOKENS}
         if self.a.no_think:
             body["chat_template_kwargs"] = {"enable_thinking": False}
         req = urllib.request.Request(f"{self.a.api}/chat/completions", json.dumps(body).encode(),
@@ -444,7 +459,7 @@ class Agent:
         if self.strict:   # (#2971) the strict verdict: the test passes AND nothing is missing here
             self.stats["missing_tests"] = self.missing_tests()
         self.stats["meta"] = {"prompt_version": self.prompt_version(), "model": self.a.model, "quant": quant_of(self.a.model), "host": self.a.api,
-                              "sampling": {"temperature": TEMPERATURE, "max_tokens": MAX_TOKENS, "no_think": self.a.no_think},
+                              "sampling": {**sampling_params(), "max_tokens": MAX_TOKENS, "no_think": self.a.no_think},
                               "caps": {"max_steps": self.a.max_steps, "max_tests": self.a.max_tests, "ctx_chars": self.a.ctx_chars},
                               "tools_schema": TOOLS_SCHEMA}
         json.dump(self.stats, open(f"{self.a.run}/agent.json", "w"), indent=2)

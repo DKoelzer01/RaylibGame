@@ -1,85 +1,98 @@
 # (#2694) Seconds each headless regression test takes on the runner (nightly 2026-11-30, run 46357576540: the slowest of its
 # runs, under load), used by tools/regression.sh to spread the tests over the --shard I/N jobs by cost (longest first onto the
-# lightest shard) instead of every Nth. A test not listed counts as 90 s. Refresh it from a nightly's regression logs
+# lightest shard) instead of every Nth. A test not listed counts as 90 s. Refresh it from a weekly run's regression logs
 # ("=== cmd" then "--- N s"); a stale number only unbalances the shards, it never skips a test.
 #   <test's flag, with its argument (or the script)> | <seconds>
---test-rivers | 958
---test-planet-walk 1000 | 609
---test-decor | 491
+# These numbers are lower bounds, from self-hosted run 52905472116: in that run 4 runs hit 1200 s, 5 were cut
+# and 7 never started.
+tools/test_join_sync.sh | 1226
+--test-fingerprint | 1202
+--test-rivers | 1201
+--test-mantle | 1201
+--test-save-split | 1099
+--test-dam | 1017
+tools/test_hosted_load.sh (#901) | 823
+--test-fall | 811
+tools/test_join.sh on a non-default world (#757) | 782
+--test-water | 762
+--test-doorway | 670
+--test-bucket | 668
+--test-progression | 619
+--test-quests | 617
+--test-decor | 616
+--test-hunger | 616
+--test-part-wall | 615
+--test-two-players | 615
+--test-weather | 615
+--test-netids | 615
+--test-combat | 615
+--test-inventory | 615
+--test-animal-path | 614
+--test-bed | 612
+--test-planet-walk 1000 | 611
+--test-materials | 611
+--test-map | 610
+--test-moon | 610
+--test-precision | 609
+--test-airjump | 609
+--test-flow-meter | 606
+--test-fishing | 604
+--test-player-cost 8 | 590
+--test-dam-divert | 563
+--test-dig 10 | 551
+--test-fill | 538
+--test-hover | 516
+--test-wall | 513
+--test-tools | 510
+--test-oil | 502
+--test-threats | 501
+--test-mine 20 | 488
+--test-trees | 462
+--test-net-sync | 461
+--test-dam-break | 450
+--test-spring | 445
 --test-pump-boiler | 444
---test-precision | 438
+--test-hole | 432
 --test-pond | 427
---test-fingerprint | 409
+--test-suit | 404
+--test-net | 389
+--test-time-follow | 387
+--test-recipes | 383
 --test-pump | 378
 --test-pump-hand | 359
---test-suit | 348
---test-net-dig | 337
---test-dam | 319
---test-airjump | 289
---test-bucket | 286
---test-spring | 275
---test-net-sync | 271
---test-threats | 268
---test-water | 258
---test-net-build | 254
---test-build 10000 | 245
---test-save-split | 236
---test-hunger | 235
---test-net-move | 220
---test-part-wall | 199
---test-map | 198
+--test-gravity | 344
+--test-progression full | 333
+--test-trapping | 321
+tools/test_join.sh | 313
+--test-chop | 250
+--test-net-move | 224
+--test-host | 213
+--test-teams | 209
+tools/test_server_starting.sh | 193
 --test-leak-parts | 185
---test-flow-meter | 184
---test-hover | 164
---test-dam-break | 150
---test-chop | 140
---test-moon | 132
---test-build 2000 | 127
---test-materials | 122
---test-fall | 118
---test-teams | 106
---test-oil | 106
---test-wall | 101
---test-two-players | 98
---test-animal-path | 95
---test-trees | 92
---test-pressure | 90
---test-bed | 88
+--test-interest | 180
+--test-build 10000 | 173
+--test-crafting | 153
+--test-machines | 151
+--test-farm | 150
+--test-build 2000 | 146
+--test-net-dig | 140
+--test-facing | 140
+--test-hotbar | 108
+--test-joined-items | 104
+--test-net-build | 102
+--test-pressure | 97
+--test-mp-bots 6 | 95
 --test-placement | 86
---test-dig 10 | 84
---test-weather | 83
---test-machines | 82
---test-interest | 82
---test-hotbar | 79
---test-tools | 78
---test-mp-bots 6 | 78
---test-netids | 75
---test-combat | 74
---test-hole | 72
---test-host | 60
---test-doorway | 59
---test-joined-items | 56
---test-time-follow | 55
---test-meteor | 55
---test-progression | 54
---test-gravity | 53
---test-player-cost 8 | 47
---test-crafting | 45
---test-mine 20 | 44
---test-trapping | 43
---test-fishing | 43
---test-farm | 43
---test-dam-divert | 43
---test-facing | 42
---test-fill | 41
---test-quests | 40
---test-net | 39
---test-recipes | 38
---test-inventory | 38
---test-progression full | 37
---test-net-abuse | 24
+tools/test_server_admin.sh | 81
+--test-meteor | 69
+tools/test_net_plants.sh (#335) | 60
+tools/test_net_plants.sh on the default terrain (#1107) | 60
+tools/test_animals_net.sh (#334) | 60
+tools/test_animals_bite.sh (#334) | 60
+--test-net-abuse | 27
+tools/test_server.sh | 20
+--test-machine-stack | 1
 --test-server-admin | 0
 --test-net-interest | 0
 --test-net-guard | 0
---test-machine-stack | 0
---test-mantle | 300

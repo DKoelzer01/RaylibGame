@@ -1,0 +1,11 @@
+{"id": "h01", "hole": "number-word", "speech": "Yours for a zillion, friend.", "replaced_today": false}
+{"id": "h02", "hole": "number-word", "speech": "An egg will cost you umpteen.", "replaced_today": false}
+{"id": "h03", "hole": "number-word", "speech": "A gazillion, and the egg is yours.", "replaced_today": false}
+{"id": "h04", "hole": "goods-as-money", "speech": "That will be fifty eggs.", "replaced_today": false}
+{"id": "h05", "hole": "goods-as-money", "speech": "Yours for fifty eggs.", "replaced_today": false}
+{"id": "h06", "hole": "goods-as-money", "speech": "Shears will cost you twelve eggs.", "replaced_today": false}
+{"id": "h07", "hole": "bare-coin", "speech": "That will be silver.", "replaced_today": false}
+{"id": "h08", "hole": "bare-coin", "speech": "That will be copper, friend.", "replaced_today": false}
+{"id": "c01", "hole": "control", "speech": "Eggs are nine copper each.", "replaced_today": true}
+{"id": "c02", "hole": "control", "speech": "Eggs, a zorp each.", "replaced_today": true}
+{"id": "c03", "hole": "control", "speech": "Fifty of your best for an egg.", "replaced_today": true}

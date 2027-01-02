@@ -232,7 +232,8 @@ GearBenchResult GearBench_Salvage(Inventory& inv, int cell) {
     if (rarity < 1) { result.error = "nothing to salvage from a Common item"; return result; }
     const int n = GearBench_SalvageYield(rarity, Gear_TierOf(cls, data));
     const std::string shard = GearBench_ShardId(rarity);
-    Inventory trial = inv; trial.journal = false; trial.onAdded = nullptr; ++trial.muted;
+    PackTable scratch;
+    Inventory trial = inv.trial(scratch); trial.journal = false; trial.onAdded = nullptr; ++trial.muted;
     trial.takeInstance(cell);
     if (trial.addAmount(shard, n) > 0.0) { result.error = "no room for the shards"; return result; }
     inv.takeInstance(cell);
@@ -521,6 +522,18 @@ struct GearBenchTablesGuard { // the default tables back after a test swaps them
     ~GearBenchTablesGuard() { GearBench_Load(); }
 };
 } // namespace
+
+TEST(GearBench, AnInscribedFocusTakesAnAffixAndKeepsItsBook) { // (#3675)
+    ASSERT_TRUE(Gear_Load());
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "wand", 100, 0.0f, "b=1" };
+    inv.add("shard_uncommon", 50);
+    const GearBenchResult r = GearBench_AddAffix(inv, 0, "focus_recharge", 7);
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_EQ(inv.grid()[0].data.compare(0, 4, "b=1;"), 0) << "the book stays first";
+    EXPECT_GT(Gear_ModsOf("wand", inv.grid()[0].data).get("focus_recharge"), 0.0f);
+    EXPECT_FALSE(GearBench_Socket(inv, 0).ok);
+}
 
 TEST(GearBench, SalvageYield) {
     ASSERT_TRUE(Composed_Load());

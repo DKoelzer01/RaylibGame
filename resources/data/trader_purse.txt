@@ -1,0 +1,4 @@
+# Trader purses (#5643): copper a trader can pay out, full again after 7 trade days. All GUESS.
+# trader <id> <max>; the id is the trader's name, or "caravan".
+trader caravan 1300
+trader Otto 1500

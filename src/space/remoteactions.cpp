@@ -1,5 +1,6 @@
 #include "remoteactions.h"
 #include "audio.h"
+#include <algorithm>
 #include <unordered_map>
 #include <raymath.h>
 
@@ -16,6 +17,17 @@ std::unordered_map<uint32_t, Watcher> watchers;
 void (*cueSink)(uint32_t session, int sfx, float volume, float pitch, DVec3 at) = nullptr;
 
 } // namespace
+
+void HandSwing_Step(HandSwing& h, int swings, float swingTime, int kind, float dt) {
+    if (h.seen >= 0 && swings != h.seen) {
+        h.action = kind;
+        h.phase = 0.0f;
+    } else if (h.action != 0) {
+        h.phase += dt / std::max(swingTime, 0.1f);
+        if (h.phase >= 1.0f) { h.action = 0; h.phase = 0.0f; }
+    }
+    h.seen = swings;
+}
 
 void RemoteActionSounds_SetCueSink(void (*fn)(uint32_t session, int sfx, float volume, float pitch, DVec3 at)) {
     cueSink = fn;
@@ -45,7 +57,7 @@ void RemoteActionSounds_Update(const std::vector<AvatarState>& others, double no
             float volume = 0.0f, pitch = 0.0f;
             switch (a.action) {
                 case 1: sfx = (int)Sfx::Dig;   volume = 0.45f; pitch = 1.4f; break;
-                case 2: sfx = (int)Sfx::Dig;   volume = 0.45f; pitch = 0.6f; break;
+                case 2: sfx = (int)Sfx::Chop;   volume = 0.45f; pitch = 0.6f; break;
                 case 3: sfx = (int)Sfx::Build; volume = 0.5f;  pitch = 1.2f; break;
                 default: break;
             }
@@ -140,7 +152,7 @@ TEST(RemoteActionSounds, OneCuePerSwingEpisode) {
 TEST(RemoteActionSounds, CueValuesRateLimitAndCull) {
     RemoteActionSounds_SetCueSink(TestCueSink);
 
-    // (a) Action 2 -> Dig 0.45/0.6
+    // (a) Action 2 -> Chop 0.45/0.6
     g_cueCount = 0;
     {
         AvatarState a;
@@ -151,7 +163,7 @@ TEST(RemoteActionSounds, CueValuesRateLimitAndCull) {
         // Fresh watcher: prevAction=0, action=2 -> fired=false; prevPhase=0 < 0.5, actionPhase=0.6 >= 0.5 -> cue
         RemoteActionSounds_Update({ a }, 10.0);
         EXPECT_EQ(g_cueCount, 1);
-        EXPECT_EQ(g_lastSfx, (int)Sfx::Dig);
+        EXPECT_EQ(g_lastSfx, (int)Sfx::Chop);
         EXPECT_FLOAT_EQ(g_lastVolume, 0.45f);
         EXPECT_FLOAT_EQ(g_lastPitch, 0.6f);
     }
@@ -269,6 +281,35 @@ TEST(RemoteActionSounds, PrunesSessionsThatLeft) {
     RemoteActionSounds_Update({ fresh }, 1.25);
     EXPECT_EQ(g_cueCount, 1);
     EXPECT_EQ(g_lastSession, 12u);
+
+    RemoteActionSounds_SetCueSink(nullptr);
+}
+
+// Our swing, as another player's client hears it: one cue per stroke, sampled every third frame (20 Hz).
+TEST(RemoteActionSounds, OwnSwingsCueOnceEachAtTheWatcher) {
+    RemoteActionSounds_SetCueSink(TestCueSink);
+    Audio_SetListener(DVec3(Vector3{ 0, 0, 0 }), Vector3{ 0, 1, 0 }, Vector3{ 0, 0, 1 });
+    g_cueCount = 0;
+    HandSwing hands;
+    AvatarState a;
+    a.session = 50;
+    a.position = DVec3(Vector3{ 10, 0, 0 });
+    int swings = 4; // strokes made before joining make no swing
+    for (int frame = 0; frame < 120; ++frame) {
+        if (frame == 10 || frame == 28 || frame == 90) ++swings; // two strokes back to back, then one after a pause
+        HandSwing_Step(hands, swings, 0.3f, 2, 1.0f / 60.0f);
+        if (frame < 10) EXPECT_EQ(hands.action, 0);
+        a.action = (uint8_t)hands.action;
+        a.actionPhase = hands.phase;
+        if (frame % 3 == 0) RemoteActionSounds_Update({ a }, 200.0 + frame / 60.0);
+    }
+    EXPECT_EQ(g_cueCount, 3);
+    EXPECT_FLOAT_EQ(g_lastPitch, 0.6f);
+    EXPECT_EQ(hands.action, 0);
+
+    ++swings;
+    HandSwing_Step(hands, swings, 0.3f, 0, 1.0f / 60.0f); // a shot
+    EXPECT_EQ(hands.action, 0);
 
     RemoteActionSounds_SetCueSink(nullptr);
 }

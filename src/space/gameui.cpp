@@ -1,4 +1,5 @@
 #include "gameui.h"
+#include "pickupui.h" // (#5637)
 #include "barterui.h"
 #include "lightlevel.h"
 #include "claims.h"
@@ -16,6 +17,7 @@
 #include "toolwear.h"
 #include "gearbenchplay.h"
 #include "composed.h"
+#include "imgui_internal.h"
 #include "assemblywin.h"
 #include "questtree.h"
 #include "researchtab.h"
@@ -33,6 +35,7 @@
 #include "world.h"
 #include "ship.h"
 #include "uipalette.h"
+#include "colourcues.h"
 
 #include "imgui.h"
 #include <string>
@@ -41,6 +44,8 @@
 #include <cmath>
 
 #include "buildtool.h"
+#include "belttool.h"
+#include "conduit.h"
 #include "itemicons.h"
 #include "plots.h"
 #include "machinetiers.h"
@@ -56,6 +61,7 @@
 #include "burden.h"    // (#2391) strain of a by-hand circle craft
 #include "magic.h"
 #include "transmute.h"
+#include "tome.h"
 #include "magicdiscovery.h" // (#3771) MagicDiscovery_TookCircle
 #include "avatar.h"
 #include "netclient.h"
@@ -77,8 +83,11 @@ namespace {
 }
 
 bool GameUI_InventoryOpen() { return inventoryOpen; }
-void GameUI_ToggleInventory() { inventoryOpen = !inventoryOpen; if (!inventoryOpen) { container.open = false; databaseOpen = false; } }
-void GameUI_ShowScreen(GameScreen s) { inventoryOpen = true; screen = s; }
+// (#1695) The open tube filter window: it stands in for the game window while inventoryOpen.
+static struct { bool open = false; uint64_t body = 0; uint32_t plot = 0; int run = 0; std::vector<std::string> draft; double sentAt = 0.0; char search[64] = {}; } tubeFilter;
+bool GameUI_TubeFilterOpen() { return tubeFilter.open && inventoryOpen; }
+void GameUI_ToggleInventory() { tubeFilter.open = false; inventoryOpen = !inventoryOpen; if (!inventoryOpen) { container.open = false; databaseOpen = false; } }
+void GameUI_ShowScreen(GameScreen s) { tubeFilter.open = false; inventoryOpen = true; screen = s; }
 // (#826) Alt + click on an item (a cell, a slot, a recipe): its database page opens in the pop-up, instead of the click. True
 // when it opened (the caller skips its own click).
 static bool OpenIfAlt(const std::string& id) {
@@ -123,6 +132,7 @@ void GameUI_ApplyStyleScale() {
 void GameUI_OpenContainer(uint64_t body, uint32_t plot, int part, int partType) {
     container = { true, body, plot, part, (PartType)partType };
     inventoryOpen = true;
+    tubeFilter.open = false;
 }
 bool GameUI_ContainerOpen() { return container.open && inventoryOpen; }
 void GameUI_CloseContainer() { container.open = false; }
@@ -194,7 +204,7 @@ static void DrawItemIcon(ImDrawList* dl, ImVec2 p, float size, const std::string
 // Whether a container takes an item from the inventory: a chest takes every item (#568: tools and machines too; tool
 // wear is kept per item kind, not per stack, so nothing is lost), a machine what it burns or processes.
 static bool ContainerTakes(const std::string& id) { // (#1427 L7c) an assembler set to disassemble: what it takes apart
-    const int mode = container.type == PartType::LvAssembler ? Factory::View(container.body, container.plot, container.part).mode : 0;
+    const int mode = PartHasModeSwitch(container.type) ? Factory::View(container.body, container.plot, container.part).mode : 0;
     return Factory::Accepts(container.type, id, mode);
 }
 static Scene* uiWorld = nullptr; // the world the window was last drawn for (nearby chests)
@@ -217,7 +227,20 @@ void GameUI_Toast(const char* text) {
     if (!settings.showToasts) return; // (#575) the Interface tab's toggle hides toasts; a suppressed toast does not count
     toast = text; toastUntil = GetTime() + 2.5; ++toastCount;
 }
+Rectangle ToastReserveRectFor(float W, float H, float ax, float ay, int fs, float textW) { // (#6513) pure: half the screen wide, or the text when wider
+    const float width = std::max(W * 0.5f, textW);
+    return { ax * W - width * 0.5f, ay * H, width, (float)fs };
+}
+Rectangle GameUI_ToastReserveRect() { // (#6513) one line high at the toast's anchor, centred, half the screen wide; the real text, when up and wider
+    if (!settings.showToasts) return {};
+    const int fs = (int)(20 * GameUI_HudScale());
+    const float textW = (!toast.empty() && GetTime() < toastUntil) ? (float)MeasureText(toast.c_str(), fs) : 0.0f;
+    return ToastReserveRectFor((float)GetScreenWidth(), (float)GetScreenHeight(), settings.hudPos[kHudToasts][0], settings.hudPos[kHudToasts][1], fs, textW);
+}
+bool GameUI_ToastReady() { return settings.showToasts && GetTime() >= toastUntil; }
+void GameUI_TestExpireToast() { toastUntil = 0.0; }
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
+const std::string& GameUI_TestLastToast() { return toast; } // (#3780) tests: the toast's text
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
 static ImVec4 UiGood() { return ToImColor(Ui().good); }
@@ -309,7 +332,7 @@ static void ReturnCursorStack() {
     inventory.overflowed = false;
     if (Combat_Drop(LocalSession(), left)) {
         cursorStack = InvSlot{}; cursorCredited = false;
-        Audio_Play(Sfx::Pickup, 0.4f, 0.6f); // as DropCursor
+        Audio_PlayOn(Sfx::ItemDrop, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.6f); // as DropCursor (UI bus, #5256)
     } else cursorStack = left;
 }
 // Getting rid of things when the grid is full (#564). The bin deletes the held stack; the last one binned can be taken
@@ -330,7 +353,7 @@ static void DropCursor(int64_t centi) {
     if (!Combat_Drop(LocalSession(), s)) return;
     cursorStack.centi -= s.centi;
     if (cursorStack.centi <= 0) cursorStack = InvSlot{};
-    Audio_Play(Sfx::Pickup, 0.4f, 0.6f);
+    Audio_PlayOn(Sfx::ItemDrop, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.6f);
 }
 
 // ---- The slot grids the item rules act on (#862: slotrules.h, Minecraft's rules + Mouse Tweaks') ----
@@ -414,15 +437,15 @@ struct PlayerGrid : SlotGrid {
             const std::string id = c.id;
             if (!ContainerTakes(id)) { GameUI_Toast(TextFormat("The %s doesn't take %s", PartName(container.type), itemDB.find(id) ? itemDB.find(id)->name.c_str() : id.c_str())); return; }
             const int64_t amount = std::min(centi, c.centi);
-            // (#1102) a chest (here, not as a joined client) keeps the fraction too; a machine takes whole units
-            const bool fractions = container.type == PartType::Chest && !MachineAct_Remote();
+            // (#1102) a chest keeps the fraction too; a machine takes whole units
+            const bool fractions = container.type == PartType::Chest;
             const int n = (int)(amount / 100), frac = fractions ? (int)(amount % 100) : 0;
             if (n <= 0 && frac <= 0) return;
             const int64_t fr = c.freshLeft; // (#3802) capture before the slot mutates
             c.centi -= (int64_t)n * 100 + frac;
             if (c.centi <= 0) c = InvSlot{};
             MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac, {}, fr);
-            Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+            Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
             return;
         }
         const bool toHotbar = i < Inventory::kGrid;
@@ -469,7 +492,7 @@ struct PlayerGrid : SlotGrid {
         if (!Combat_Drop(LocalSession(), s)) return;
         c.centi -= s.centi;
         if (c.centi <= 0) c = InvSlot{};
-        Audio_Play(Sfx::Pickup, 0.4f, 0.6f);
+        Audio_PlayOn(Sfx::ItemDrop, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.6f);
     }
 };
 // One part of the open container's screen (which: 0 inputs / a chest's storage, 1 outputs, 2 fuel), as of the view taken
@@ -492,7 +515,7 @@ struct ContainerGrid : SlotGrid {
     }
     // (#1102) A chest here keeps fractions (0.4 dirt); machines hold whole units, and a joined client's moves are whole too
     // (the fraction stays in its inventory) until the container messages carry fractions.
-    bool keepsFractions() const { return container.type == PartType::Chest && which == 0 && !MachineAct_Remote(); }
+    bool keepsFractions() const { return container.type == PartType::Chest && which == 0; }
     // (#2391) Taking a transmutation circle's output by hand strains whoever takes it (the output's aspect points; burden follows
     // from the strain), and a backlash does what a spell's does. `n` is the count taken, 0 = the whole slot. The chambers cost none.
     void chargeCircleStrain(int i, int n) const {
@@ -508,7 +531,7 @@ struct ContainerGrid : SlotGrid {
         if (!Strain_Add(me, strain)) return;
         LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
         me.pool = 0.0f;
-        GameUI_Toast("The circle's strain breaks over you");
+        GameUI_Toast("The circle's strain breaks over you"); // (#4024) stays a toast: captions are not drawn over the open window
         Audio_Play(Sfx::Error, 0.5f, 0.8f); // (#4024) the strain breaking carries by the failure buzz too
     }
     int64_t room(int i, const std::string& id) const override {
@@ -530,10 +553,10 @@ struct ContainerGrid : SlotGrid {
             } else {
                 const MachineView v = Factory::View(container.body, container.plot, container.part);
                 const bool anvil = container.type == PartType::Anvil && Composed_Is(held.id); // (#1219) to repair it or take a gem out
-                if (v.mode != 1 && !anvil) return 0; // only an assembler taking things apart, or an anvil, takes an item with its own record
+                if (!(v.mode == 1 && container.type == PartType::LvAssembler) && !anvil) return 0; // only an assembler taking things apart, or an anvil, takes an item with its own record
                 MachineAct_Insert(container.body, container.plot, container.part, held.id, 1, false, 0, held.data);
             }
-            Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+            Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
             return 100;
         }
         const int64_t amount = std::min({ centi, held.centi, room(i, held.id) });
@@ -542,7 +565,7 @@ struct ContainerGrid : SlotGrid {
         if (which == 2) MachineAct_Insert(container.body, container.plot, container.part, held.id, n, true);
         else if (container.type == PartType::Chest) MachineAct_InsertSlot(container.body, container.plot, container.part, held.id, n, i, frac, {}, held.freshLeft);
         else MachineAct_Insert(container.body, container.plot, container.part, held.id, n);
-        Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+        Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
         return (int64_t)n * 100 + frac;
     }
     int64_t take(int i, int64_t centi, InvSlot& held) override {
@@ -551,14 +574,14 @@ struct ContainerGrid : SlotGrid {
         if (s.hasData() || held.hasData()) { // (#1446 2b) an item with its record comes alone, onto an empty hand
             if (!held.empty()) return 0;
             MachineAct_TakeSlot(container.body, container.plot, container.part, i, which, 1);
-            Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
+            Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
             return 0; // (next tick, onto the hand with its record)
         }
         if (s.centi < 100) { chargeCircleStrain(i, 0); MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); return 0; } // (#1102) only a fraction: to the inventory (the hand holds whole items here)
         const int n = (int)std::clamp<int64_t>(centi / 100, 1, s.centi / 100);
         chargeCircleStrain(i, n);
         MachineAct_TakeSlot(container.body, container.plot, container.part, i, which, n);
-        Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
+        Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
         return 0; // (next tick, onto the hand)
     }
     void moveOut(int i, int64_t centi) override { // to the inventory
@@ -566,7 +589,7 @@ struct ContainerGrid : SlotGrid {
         if (s.empty()) return;
         if (centi < s.centi && container.type == PartType::Chest && which == 0) MachineAct_Take(container.body, container.plot, container.part, s.id, (int)std::max<int64_t>(1, centi / 100));
         else { chargeCircleStrain(i, 0); MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); } // (a machine's slot: all of it)
-        Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
+        Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
     }
     void pullIn(int i, int64_t centi) override { // that item from the inventory into this slot
         const InvSlot s = at(i);
@@ -592,7 +615,7 @@ struct ContainerGrid : SlotGrid {
             emptying = !s.empty();
             const int64_t placed = put(i, moving, moving.centi);
             emptying = false;
-            if (placed < moving.centi) { ++inventory.muted; if (moving.hasData()) inventory.addInstance(moving.id, moving.data, moving.heat); else inventory.addAmount(moving.id, (moving.centi - placed) / 100.0, moving.heat); --inventory.muted; }
+            if (placed < moving.centi) { ++inventory.muted; bool spill = false; if (moving.hasData()) spill = inventory.addInstance(moving.id, moving.data, moving.heat) < 0; else inventory.addAmount(moving.id, (moving.centi - placed) / 100.0, moving.heat); --inventory.muted; if (spill) Combat_Drop(LocalSession(), moving); } // full: the record spills as a pile at the feet, not lost
         }
     }
 };
@@ -635,7 +658,7 @@ static bool WheelMovesItems(const SlotGrid* g) {
     return SlotRules_WheelMovesItems(g, !cursorStack.empty(), ImGui::GetIO().KeyShift);
 }
 static void NoteHover(SlotGrid* g, int i) {
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { hoverGrid = g; hoverSlot = i; }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) || (g == &playerGrid && i == gTestHoverCell)) { hoverGrid = g; hoverSlot = i; }
     if (WheelMovesItems(g)) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY); // the wheel moves items over a slot, not the page (#862)
 }
 // The drag preview (a split in progress): the share a slot would get, drawn on it.
@@ -849,12 +872,20 @@ static void DrawCell(int i, float cw, float cell) {
                 ImGui::Text("%s", (slot >= 0 ? Armour_Text(s.id, s.data) : parts).c_str());
                 for (const GearLine& l : Gear_AffixLines(s.id, s.data, !GearWornOut(s.id, s.data))) GearTipText(l);
                 for (const GearLine& l : GearTip_Lines(s.id, s.data, otherId, otherData)) GearTipText(l);
+                ImGui::Text("%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)\nCtrl+right-click: pickup rule", d ? d->description.c_str() : "",
+                            GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
+                ImGui::EndTooltip();
+            }
+            else if (Gear_RarityOf(s.data) > 0) { // (#3675) a focus with affixes: not a composed item
+                ImGui::BeginTooltip();
+                GearTipText(Gear_HeaderLine(d ? d->name : s.id, s.data));
+                for (const GearLine& l : Gear_AffixLines(s.id, s.data, true)) GearTipText(l);
                 ImGui::Text("%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)", d ? d->description.c_str() : "",
                             GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
                 ImGui::EndTooltip();
             }
             else
-                ImGui::SetTooltip("%s  (%s)\n%.2f of %d per slot\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot; wheel: move one)", d ? d->name.c_str() : s.id.c_str(),
+                ImGui::SetTooltip("%s  (%s)\n%.2f of %d per slot\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot; wheel: move one)\nCtrl+right-click: pickup rule", d ? d->name.c_str() : s.id.c_str(),
                                   KindName(KindOf(s.id)), s.amount(), StackLimit(s.id), d ? d->description.c_str() : "",
                                   GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
         }
@@ -865,12 +896,25 @@ static void DrawCell(int i, float cw, float cell) {
     const unsigned rgb = Gear_RarityColour(rarity);
     const ImU32 edge = hover ? IM_COL32(200, 200, 200, 255) : rarity > 0 ? IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255) : IM_COL32(70, 72, 78, 255);
     dl->AddRect(p, q, edge, 4.0f, 0, 1.0f);
+    // (#1017) the rarity also as pips, one a step above Common, along the top (after a hotbar cell's number)
+    for (int k = 0; k < UiCue_RarityPips(rarity); ++k) {
+        const ImVec2 at(p.x + (hotbar ? 15.0f : 4.0f) + 5.0f * k, p.y + 3.0f);
+        dl->AddRectFilled(ImVec2(at.x - 1, at.y - 1), ImVec2(at.x + 4, at.y + 4), IM_COL32(0, 0, 0, 200));
+        dl->AddRectFilled(at, ImVec2(at.x + 3, at.y + 3), IM_COL32(255, 255, 255, 255));
+    }
     ImGui::PopID();
 }
 
 // (#3406) The Deposit key fires only with a chest nearby and the build tool inactive:
 // KEY_Q also toggles the shape picker (Act::ShapePicker); ungated, both fire at once.
 static bool DepositKeyAllowed(int nChests, bool buildActive) { return nChests > 0 && !buildActive; }
+// Q is DropItem too: DrawGrid notes the press, GameUI_Draw deposits once it knows the slot under the mouse didn't take it.
+static bool depositKey = false;
+static void DepositNearby() {
+    const int kinds = Storage_Deposit(*uiWorld);
+    GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
+    if (kinds > 0) Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.5f, 0.8f);
+}
 
 // cell: a cell's size (px): 54 beside another screen; the Inventory screen sizes it to fill its area (#887).
 static void DrawGrid(float cell = 54.0f) {
@@ -907,14 +951,14 @@ static void DrawGrid(float cell = 54.0f) {
     ImGui::SameLine(0.0f, 8.0f); // (#887: beside the bin, a row saved)
     if (ImGui::Button("Sort (middle-click)")) { ReturnCursorStack(); inventory.sort(); }
     ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize("Pickup rules").x + 2.0f * ImGui::GetStyle().FramePadding.x) ImGui::NewLine();
+    if (ImGui::Button("Pickup rules")) PickupUI_Open(""); // (#5637)
+    ImGui::SameLine();
     // Deposit (button or Q): items a nearby chest already holds go into it.
     const int nChests = uiWorld ? (int)Storage_NearbyChests(*uiWorld).size() : 0;
     ImGui::BeginDisabled(nChests == 0);
-    if ((ImGui::Button("Deposit (Q)") || (DepositKeyAllowed(nChests, buildTool.active) && PlayerInput_BindingPressed(Act::Deposit))) && uiWorld) {
-        const int kinds = Storage_Deposit(*uiWorld);
-        GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
-        if (kinds > 0) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
-    }
+    if (ImGui::Button("Deposit (Q)") && uiWorld) DepositNearby();
+    if (DepositKeyAllowed(nChests, buildTool.active) && PlayerInput_BindingPressed(Act::Deposit) && uiWorld) depositKey = true;
     ImGui::EndDisabled();
     // (#1161) Under the buttons, wrapped (beside them it was squeezed to a word a line once the grid took less width); the
     // stack sizes are the Help tab's, not repeated here.
@@ -966,9 +1010,8 @@ namespace {
     float recipePageH = 0.0f;
     bool assemblyWinOpen = false; // (#1723 s3) the assembly window is open (a composed recipe was clicked)
     AssemblyWin assemblyWin;
-    int assemblyRecipe = -1; // (#1723 s3) the recipe the window was opened for
     ImVec2 assemblyAnchorMin{}, assemblyAnchorMax{}; // (#1723 s3) the cell it is anchored to
-    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; ImVec2 composedCell{}; int composedRecipe = -1; ImVec2 assembleBtn{}; } recipeTest; // (unit tests: where things were drawn)
+    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; ImVec2 composedCell{}; std::string composedCls; ImVec2 assembleBtn{}, usedByShape{}; std::map<std::string, std::pair<int, bool>> cells{}; } recipeTest; // (unit tests: where things were drawn)
 }
 
 // The queue runs whether the window is open or not (GameUI_Draw calls it every frame).
@@ -1022,6 +1065,7 @@ static void DrawCrafting() {
     // (#1149, the user) A category chip only when some known recipe is in it (All and Craftable always).
     bool catKnown[(int)CraftCat::Count] = { true, true };
     for (const Recipe& r : recipes) if (RecipeBook_Known(r)) catKnown[(int)CategoryOf(r.output)] = true;
+    for (const std::string& cls : AssemblyWin_Classes()) if (AssemblyWin_Known(cls)) catKnown[(int)CategoryOf(cls)] = true;
     if (!catKnown[(int)cat]) cat = CraftCat::All;
     for (int c = 0; c < (int)CraftCat::Count; ++c) { // the category chips, wrapping in the column
         if (!catKnown[c]) continue;
@@ -1085,7 +1129,7 @@ static void DrawCrafting() {
     // but for the queue under them. (#921) A click on one opens its page in a pop-up beside it.
     const int queueRows = std::min(6, 1 + (int)craftQueue.size());
     const float queueH = queueRows * ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f + 4.0f;
-    struct CellHit { ImVec2 a, b; int recipe; };
+    struct CellHit { ImVec2 a, b; int recipe; std::string output; }; // recipe -1: a shape's cell (#5530)
     std::vector<CellHit> cellsDrawn; // (the pop-up's clicks on other recipes)
     int hidden = 0, shown = 0;
     ImGui::BeginChild("recipes", ImVec2(0.0f, std::max(ImGui::GetFrameHeight() * 3.0f, ImGui::GetContentRegionAvail().y - queueH)));
@@ -1096,35 +1140,65 @@ static void DrawCrafting() {
     const int cols = std::max(3, (int)((usable + gap) / (want + gap)));
     const float cell = std::min(want, (usable - (cols - 1) * gap) / (float)cols);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    for (size_t i = 0; i < recipes.size(); ++i) {
-        const Recipe& r = recipes[i];
-        const bool known = RecipeBook_Known(r), locked = !known && RecipeBook_LockedByResearch(r); // (#1271 L6b) found, but its research not done: shown locked
+    // (#5530) The recipes, then a cell for each assembly shape. A shape's cell stands for the recipe lines that put it out
+    // too (the titanium tools'): one cell a tool.
+    const std::vector<std::string>& shapes = AssemblyWin_Classes();
+    recipeTest.cells.clear();
+    for (size_t i = 0; i < recipes.size() + shapes.size(); ++i) {
+        const bool isShape = i >= recipes.size();
+        Recipe shape;
+        int line = -1; // a shape's cell: a known recipe line that can make it now
+        std::string part;
+        int heads = 0, handles = 0, bindings = 0;
+        if (!isShape && AssemblyWin_SlotDef(recipes[i].output, part, heads, handles, bindings)) continue;
+        if (isShape) {
+            const std::string& cls = shapes[i - recipes.size()];
+            if (!AssemblyWin_Known(cls)) { ++hidden; continue; }
+            shape.output = cls;
+            for (const std::string& m : Composed_MaterialIds()) { // (the search finds it by any head had)
+                const Recipe with = AssemblyWin_ShapeRecipe(cls, m);
+                if (RecipeBook_Discovered(with.inputs[0].first)) shape.inputs.insert(shape.inputs.end(), with.inputs.begin(), with.inputs.end());
+            }
+            for (int k = 0; k < (int)recipes.size(); ++k) {
+                if (recipes[k].output != cls || !RecipeBook_Known(recipes[k])) continue;
+                shape.inputs.insert(shape.inputs.end(), recipes[k].inputs.begin(), recipes[k].inputs.end());
+                if (line < 0 && canMakeAt(k)) line = k;
+            }
+        }
+        const Recipe& r = isShape ? shape : recipes[i];
+        const bool known = isShape || RecipeBook_Known(r), locked = !known && RecipeBook_LockedByResearch(r); // (#1271 L6b) found, but its research not done: shown locked
         if (!known && !locked) { ++hidden; continue; }
         if (!RecipeBook_Matches(r, q)) continue;
-        const bool can = !locked && canMakeAt((int)i); // (#928: intermediates counted)
+        const bool window = isShape && (creative || AssemblyWin_CanMake(r.output, inventory));
+        const bool can = !locked && (isShape ? window || line >= 0 : canMakeAt((int)i)); // (#928: intermediates counted)
+        // The recipe this cell's page shows; -1: it opens the assembly window. Only a line can make it: its page.
+        const int cellRecipe = !isShape ? (int)i : window ? -1 : line;
         if (cat == CraftCat::CanMake && !can) continue;
         if (cat != CraftCat::All && cat != CraftCat::CanMake && CategoryOf(r.output) != cat) continue;
         if (shown % cols != 0) ImGui::SameLine(0.0f, gap);
         ++shown;
+        { auto& drawn = recipeTest.cells[r.output]; ++drawn.first; drawn.second = drawn.second || can; }
         const ItemDef* out = itemDB.find(r.output);
         ImGui::PushID((int)i);
         const ImVec2 p = ImGui::GetCursorScreenPos(), qd(p.x + cell, p.y + cell);
         if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) {
-            selectedRecipe = (int)i;
-            if (Composed_Is(r.output)) { // (#1723 s3) a composed output opens the assembly window beside the cell, not the page
-                recipePageOpen = false; assemblyWinOpen = true; assemblyRecipe = (int)i;
+            selectedRecipe = cellRecipe;
+            if (Composed_Is(r.output) && !(isShape && cellRecipe >= 0)) { // (#1723 s3) a composed output opens the assembly window beside the cell, not the page
+                recipePageOpen = false; assemblyWinOpen = true;
                 assemblyWin.cls = r.output; assemblyAnchorMin = p; assemblyAnchorMax = qd;
             } else { recipePageOpen = true; assemblyWinOpen = false; }
         }
-        const bool hover = ImGui::IsItemHovered(), sel = recipePageOpen && selectedRecipe == (int)i;
+        const bool hover = ImGui::IsItemHovered();
+        const bool sel = recipePageOpen && selectedRecipe >= 0 && selectedRecipe < (int)recipes.size()
+                         && (isShape ? recipes[selectedRecipe].output == r.output : selectedRecipe == (int)i);
         if (ImGui::IsItemVisible()) {
-            cellsDrawn.push_back({ p, qd, (int)i });
-            if (recipeTest.composedRecipe < 0 && Composed_Is(r.output)) { // (#1723 s3) the first composed cell the test can click
-                recipeTest.composedCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.composedRecipe = (int)i;
+            cellsDrawn.push_back({ p, qd, cellRecipe, r.output });
+            if (recipeTest.composedCls.empty() && Composed_Is(r.output)) { // (#1723 s3) the first composed cell the test can click
+                recipeTest.composedCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.composedCls = r.output;
             }
         }
         if (sel) { recipeAnchorMin = p; recipeAnchorMax = qd; } // (follows the cell as the grid scrolls)
-        if (assemblyWinOpen && assemblyRecipe == (int)i) { assemblyAnchorMin = p; assemblyAnchorMax = qd; } // (#1723 s3) follows the cell
+        if (assemblyWinOpen && assemblyWin.cls == r.output) { assemblyAnchorMin = p; assemblyAnchorMax = qd; } // (#1723 s3) follows the cell
         if (shown == 1) { recipeTest.firstCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.firstRecipe = (int)i; }
         dl->AddRectFilled(p, qd, can ? IM_COL32(34, 40, 36, 230) : IM_COL32(30, 31, 34, 200), 4.0f);
         DrawItemIcon(dl, ImVec2(p.x + 4, p.y + 2), cell - 8, r.output, !can);
@@ -1172,7 +1246,10 @@ static void DrawCrafting() {
             const ImVec2 mp = ImGui::GetIO().MousePos;
             for (const CellHit& c : cellsDrawn)
                 if (mp.x >= c.a.x && mp.x < c.b.x && mp.y >= c.a.y && mp.y < c.b.y) {
-                    if (c.recipe == selectedRecipe) { craftOne(c.recipe); recipePageReopen = true; } // (#1149: its icon again crafts one; the page stays: ImGui closed it on the click, it opens again)
+                    if (c.recipe < 0) { // (#5530) a shape's cell: its window, the page closed
+                        recipePageOpen = false; assemblyWinOpen = true; assemblyWin.cls = c.output; assemblyAnchorMin = c.a; assemblyAnchorMax = c.b;
+                    }
+                    else if (c.recipe == selectedRecipe) { craftOne(c.recipe); recipePageReopen = true; } // (#1149: its icon again crafts one; the page stays: ImGui closed it on the click, it opens again)
                     else { selectedRecipe = c.recipe; recipePageReopen = true; recipeAnchorMin = c.a; recipeAnchorMax = c.b; }
                     break;
                 }
@@ -1246,7 +1323,7 @@ static void DrawCrafting() {
         ImGui::EndDisabled();
         if (Composed_Is(r.output)) { // (#1723 s3) the page of a composed output offers the assembly window
             if (ImGui::SmallButton("Assemble")) {
-                assemblyWinOpen = true; assemblyRecipe = selectedRecipe; assemblyWin.cls = r.output;
+                assemblyWinOpen = true; assemblyWin.cls = r.output;
                 assemblyAnchorMin = recipeAnchorMin; assemblyAnchorMax = recipeAnchorMax;
             }
             { const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(); recipeTest.assembleBtn = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f); }
@@ -1274,6 +1351,26 @@ static void DrawCrafting() {
             ImGui::PopID();
             if (++uses % 3 != 0) ImGui::SameLine();
         }
+        // (#5530) The shapes this is a part of: the button opens the assembly window.
+        for (size_t k = 0; k < AssemblyWin_Classes().size(); ++k) {
+            const std::string& cls = AssemblyWin_Classes()[k];
+            if (!AssemblyWin_Takes(cls, r.output) || !AssemblyWin_Known(cls)) continue;
+            bool listed = false; // (a known recipe line already offers it)
+            for (const Recipe& u : recipes)
+                if (u.output == cls && RecipeBook_Known(u))
+                    for (const auto& in : u.inputs) listed = listed || ItemMatches(in.first, r.output);
+            if (listed) continue;
+            const ItemDef* ud = itemDB.find(cls);
+            ImGui::PushID(30000 + (int)k);
+            if (ImGui::SmallButton(ud ? ud->name.c_str() : cls.c_str())) {
+                recipePageOpen = false; assemblyWinOpen = true; assemblyWin.cls = cls;
+                assemblyAnchorMin = recipeAnchorMin; assemblyAnchorMax = recipeAnchorMax;
+                ImGui::CloseCurrentPopup();
+            }
+            { const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(); if (recipeTest.usedByShape.x == 0.0f) recipeTest.usedByShape = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f); }
+            ImGui::PopID();
+            if (++uses % 3 != 0) ImGui::SameLine();
+        }
         if (uses == 0) ImGui::TextDisabled("nothing you know yet");
         else if (uses % 3 != 0) ImGui::NewLine();
       }
@@ -1289,8 +1386,11 @@ static void DrawCrafting() {
         const float colRight = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
         float x = assemblyAnchorMax.x + m;
         if (x + w > colRight) x = assemblyAnchorMin.x - m - w;
-        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - 260.0f));
-        ImGui::SetNextWindowPos(ImVec2(std::max(m, x), y), ImGuiCond_Always);
+        // (#5530) Kept whole on screen: its height from the last frame (every head material is a row, so it is tall).
+        const ImGuiWindow* aw = ImGui::FindWindowByName("Assemble");
+        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - (aw ? aw->Size.y : 260.0f) - m));
+        x = std::clamp(x, m, std::max(m, dsz.x - (aw ? aw->Size.x : w) - m));
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
         AssemblyWin_Draw(assemblyWin);
     }
     // The queue: what's being crafted, next first.
@@ -1418,11 +1518,17 @@ static void DrawContainer() {
         const ItemDef* d = itemDB.find(PartCostItem(next));
         ImGui::TextDisabled("From LV on, the %s does this job (and has tiers).", d ? d->name.c_str() : PartName(next));
     }
-    if (container.type == PartType::LvAssembler) { // (#1271 L6c) the mode switch
-        if (ImGui::RadioButton("Assemble", v.mode == 0) && v.mode != 0) MachineAct_SetMode(container.body, container.plot, container.part, 0);
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Disassemble", v.mode == 1) && v.mode != 1) MachineAct_SetMode(container.body, container.plot, container.part, 1);
-        if (v.mode == 1) { // (#1427 L7c) what it gives back for each input, at its tier's yield
+    if (PartHasModeSwitch(container.type)) { // (#1271 L6c, #5678) the mode switch
+        if (container.type == PartType::Anvil) { // (#5678) repair, or re-forge the copy's head pattern
+            if (ImGui::RadioButton("Repair", v.mode == 0) && v.mode != 0) MachineAct_SetMode(container.body, container.plot, container.part, 0);
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Re-forge", v.mode == 1) && v.mode != 1) MachineAct_SetMode(container.body, container.plot, container.part, 1);
+        } else {
+            if (ImGui::RadioButton("Assemble", v.mode == 0) && v.mode != 0) MachineAct_SetMode(container.body, container.plot, container.part, 0);
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Disassemble", v.mode == 1) && v.mode != 1) MachineAct_SetMode(container.body, container.plot, container.part, 1);
+        }
+        if (container.type == PartType::LvAssembler && v.mode == 1) { // (#1427 L7c) what it gives back for each input, at its tier's yield
             ImGui::PushTextWrapPos(0.0f); // (the panel is narrow at small windows: wrap, never clip)
             ImGui::TextDisabled("Takes an item apart into what its recipe used (a tool or weapon: its parts' materials), at a yield by the item's tier against this assembler's.");
             const int myTier = ContainerTier();
@@ -1488,7 +1594,7 @@ static void DrawContainer() {
     ImGui::Spacing();
     if (ImGui::Button("Put in all (I)") || PlayerInput_BindingPressed(Act::Insert)) {
         // (#332) joined: one request, the server puts in all it takes (one per item would run into the rate limit)
-        if (MachineAct_Remote()) { gMachineRequest(container.body, container.plot, container.part, 2, std::string(), 0, 0, 0); Audio_Play(Sfx::Pickup, 0.4f, 0.8f); }
+        if (MachineAct_Remote()) { gMachineRequest(container.body, container.plot, container.part, 2, std::string(), 0, 0, 0); Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f); }
         const auto all = MachineAct_Remote() ? decltype(inventory.all()){} : inventory.all(); // copy: we remove while walking it
         int kinds = 0;
         for (const auto& kv : all) {
@@ -1500,13 +1606,13 @@ static void DrawContainer() {
             for (const InvSlot& s : inventory.grid()) if (s.id == kv.first && s.freshLeft >= 0) { const int64_t amt = std::max<int64_t>(1, s.centi); fr = fr < 0 ? s.freshLeft : (fr * wsum + s.freshLeft * amt) / (wsum + amt); wsum += amt; }
             if (inventory.remove(kv.first, kv.second)) { MachineAct_Insert(container.body, container.plot, container.part, kv.first, kv.second, false, 0, {}, fr); ++kinds; }
         }
-        if (kinds > 0) Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+        if (kinds > 0) Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
     }
     ImGui::SameLine();
     if (ImGui::Button("Take all (O)") || PlayerInput_BindingPressed(Act::Extract)) {
         if (chest) for (int i = 0; i < (int)v.inSlots.size(); ++i) { if (v.inSlots[i].second > 0 || (i < (int)v.inCenti.size() && v.inCenti[i] > 0)) MachineAct_TakeSlot(container.body, container.plot, container.part, i, 0); }
         else MachineAct_Extract(container.body, container.plot, container.part);
-        Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
+        Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
     }
     ImGui::TextDisabled(chest ? "Click an inventory stack to store it; click a slot to take it" : "Click an inventory stack to load it (Shift+click: into the fuel slot); click a slot to take it");
 }
@@ -1764,9 +1870,30 @@ static void DrawSkills() {
     // locked or not yet (grey). Each node: its name, ranks and effect; hover for its cost, what it needs and why not.
     bool any = false;
     const int kNodeCols = 3; // (4 left names and their ranks overlapping at 1080p)
-    const float gap = fh * 0.6f, nodeW = (ImGui::GetContentRegionAvail().x - gap * (kNodeCols - 1)) / kNodeCols, nodeH = fh * 5.0f;
+    const float gap = fh * 0.6f, nodeW = (ImGui::GetContentRegionAvail().x - gap * (kNodeCols - 1)) / kNodeCols;
     for (int tier = 1; tier <= kSkillTiers; ++tier) {
         const int need = kSkillTierLevel[tier - 1];
+        float descPx = 0.0f; // (#3379) the tier's tallest wrapped description: its tiles all grow to show it whole
+        // the footer's state word: what you can do (or why not: just "locked" under a locked tier, whose header says so)
+        const auto statusOf = [&](const PerkDef& p, const std::string& why) -> std::string {
+            const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
+            if (p.kind == PerkKind::Keystone && Skills_IsSlotted(st, p.id)) return "slotted";
+            if (rank >= p.ranks) return "learned";
+            if (why.empty()) return "can learn";
+            return level < (p.kind == PerkKind::Infinite ? kInfiniteLevel : need) ? "locked" : why;
+        };
+        const auto footerOf = [&](const std::string& status, const std::string& ranks) {
+            const auto width = [&](const std::string& s) { return ImGui::GetFont()->CalcTextSizeA(fh * 0.8f, FLT_MAX, 0.0f, s.c_str()).x; };
+            return Skills_Footer(fh, nodeW - 2.0f * fh * 0.4f, width(status), width(ranks));
+        };
+        int footerRows = 1; // (#3379) the tier stacks a footer: its tiles all get the room
+        for (const PerkDef& p : Skills_Perks()) {
+            if (p.skill != d.id || p.tier != tier) continue;
+            descPx = std::max(descPx, ImGui::GetFont()->CalcTextSizeA(fh * 0.85f, FLT_MAX, nodeW - 2.0f * fh * 0.4f, p.text.c_str()).y);
+            const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
+            footerRows = std::max(footerRows, footerOf(statusOf(p, Skills_CanBuy(st, p.id)), Skills_RankText(p, rank)).rows);
+        }
+        const float nodeH = Skills_NodeHeight(fh, descPx, footerRows);
         ImGui::TextColored(level >= need ? ImVec4(0.6f, 0.85f, 1.0f, 1.0f) : ImVec4(0.5f, 0.5f, 0.55f, 1.0f), "Tier %d  (level %d)%s", tier, need, level >= need ? "" : "  - locked");
         int col = 0;
         for (const PerkDef& p : Skills_Perks()) {
@@ -1775,8 +1902,6 @@ static void DrawSkills() {
             const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
             const std::string why = Skills_CanBuy(st, p.id);
             const bool learned = rank > 0, full = rank >= p.ranks, canLearn = why.empty();
-            const int perkNeed = p.kind == PerkKind::Infinite ? kInfiniteLevel : need;
-            const bool slotted = p.kind == PerkKind::Keystone && Skills_IsSlotted(st, p.id);
             if (col > 0) ImGui::SameLine(0.0f, gap);
             ImGui::PushID(p.id.c_str());
             const ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + nodeW, a.y + nodeH);
@@ -1790,24 +1915,23 @@ static void DrawSkills() {
             const float pad = fh * 0.4f, small = fh * 0.8f;
             dl->PushClipRect(ImVec2(a.x + 2, a.y + 2), ImVec2(b.x - 2, b.y - 2), true); // every line stays in its node
             dl->AddText(ImVec2(a.x + pad, a.y + pad), text, p.name.c_str());
-            // the effect: at most two lines (the rest in the tooltip), above the status row
-            dl->PushClipRect(ImVec2(a.x, a.y), ImVec2(b.x, b.y - pad - small * 1.15f), true);
+            // the footer (#3379): state word and ranks, stacked when they don't fit side by side
+            const std::string status = statusOf(p, why);
+            const std::string rankText = Skills_RankText(p, rank);
+            const SkillsFooter foot = footerOf(status, rankText);
+            // the effect: the whole wrapped text (#3379), above the footer
+            dl->PushClipRect(ImVec2(a.x, a.y), ImVec2(b.x, b.y - pad - small * 1.15f * (float)foot.rows), true);
             dl->AddText(ImGui::GetFont(), fh * 0.85f, ImVec2(a.x + pad, a.y + pad + fh * 1.25f), IM_COL32(190, 196, 206, 255), p.text.c_str(), nullptr, nodeW - 2.0f * pad);
             dl->PopClipRect();
-            // the status row: what you can do (or why not: just "locked" under a locked tier, whose header says so) and the ranks
-            const char* status = slotted ? "slotted" : full ? "learned" : canLearn ? "can learn" : level < perkNeed ? "locked" : why.c_str(); // (click the node: the tooltip says so)
-            const char* ranks = TextFormat("rank %d/%d", rank, p.ranks);
-            const float rw = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, ranks).x;
-            dl->PushClipRect(ImVec2(a.x, a.y), ImVec2(b.x - pad - rw - pad, b.y), true);
-            dl->AddText(ImGui::GetFont(), small, ImVec2(a.x + pad, b.y - pad - small), canLearn ? IM_COL32(230, 180, 60, 255) : IM_COL32(130, 136, 146, 255), status);
-            dl->PopClipRect();
-            dl->AddText(ImGui::GetFont(), small, ImVec2(b.x - pad - rw, b.y - pad - small), learned ? IM_COL32(150, 235, 165, 255) : IM_COL32(130, 136, 146, 255), ranks);
+            const float footY = b.y - pad - small;
+            dl->AddText(ImGui::GetFont(), small, ImVec2(a.x + pad, footY - foot.statusUp), canLearn ? IM_COL32(230, 180, 60, 255) : IM_COL32(130, 136, 146, 255), status.c_str()); // (click the node: the tooltip says so)
+            dl->AddText(ImGui::GetFont(), small, ImVec2(a.x + pad + foot.rankX, footY), learned ? IM_COL32(150, 235, 165, 255) : IM_COL32(130, 136, 146, 255), rankText.c_str());
             dl->PopClipRect();
             if (hovered) {
                 ImGui::BeginTooltip();
                 ImGui::TextUnformatted(p.name.c_str());
                 ImGui::TextDisabled("%s", p.text.c_str());
-                ImGui::TextDisabled("%d point%s a rank, %d rank%s", p.cost, p.cost == 1 ? "" : "s", p.ranks, p.ranks == 1 ? "" : "s");
+                ImGui::TextDisabled("%s", Skills_CostText(p).c_str());
                 ImGui::TextDisabled("kind: %s", p.kind == PerkKind::Passive ? "passive" : p.kind == PerkKind::Keystone ? "keystone" : p.kind == PerkKind::Ability ? "ability" : p.kind == PerkKind::Capstone ? "capstone" : "infinite");
                 if (canLearn) ImGui::TextColored(UiWarn(), "Click to learn a rank");
                 if (!p.needs.empty()) {
@@ -1827,7 +1951,8 @@ static void DrawSkills() {
     if (!any) ImGui::TextDisabled("%s's perks come in the next update; its XP and levels count already.", d.name.c_str());
     ImGui::Separator();
     // (#828) The Loadouts section: the two keystone loadouts (Combat and Work), each with its slotted perks and the
-    // remaining slots. For the selected skill, any Keystone with rank > 0 that is not slotted gets a Slot button.
+    // remaining slots. For the selected skill, any Keystone with rank > 0 that is not slotted gets a Slot button, on a
+    // "Can slot" line under its own loadout (#3379: listed after both, it read as a Work slot).
     ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.35f, 1.0f), "Loadouts");
     ImGui::SameLine();
     ImGui::TextDisabled("Combat level %d", Skills_CombatLevel(st));
@@ -1846,32 +1971,31 @@ static void DrawSkills() {
                 if (gSkillSlotRequest) gSkillSlotRequest(id, false);
                 else Skills_Unslot(st, id);
             }
-            if (ImGui::IsItemHovered()) {
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
             }
             ImGui::EndDisabled();
         }
-    }
-    // For the selected skill, every Keystone with rank > 0 that is not slotted gets a Slot button.
-    for (const PerkDef& p : Skills_Perks()) {
-        if (p.skill != d.id || p.kind != PerkKind::Keystone) continue;
-        const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
-        if (rank <= 0 || Skills_IsSlotted(st, p.id)) continue;
-        ImGui::Text("  %s", p.name.c_str());
-        ImGui::SameLine();
-        const std::string canSlot = Skills_CanSlot(st, p.id);
-        const std::string swapBlocked = Skills_SwapBlocked();
-        const bool disabled = !canSlot.empty() || !swapBlocked.empty();
-        ImGui::BeginDisabled(disabled);
-        if (ImGui::SmallButton(TextFormat("Slot##%s", p.id.c_str()))) {
-            if (gSkillSlotRequest) gSkillSlotRequest(p.id, true);
-            else Skills_Slot(st, p.id);
+        const std::vector<std::string> candidates = Skills_SlotCandidates(st, d.id, loadout);
+        if (!candidates.empty()) ImGui::TextDisabled("  Can slot:");
+        for (const std::string& id : candidates) {
+            const PerkDef* pd = Skills_FindPerk(id);
+            ImGui::Text("    %s", pd ? pd->name.c_str() : id.c_str());
+            ImGui::SameLine();
+            const std::string canSlot = Skills_CanSlot(st, id);
+            const std::string swapBlocked = Skills_SwapBlocked();
+            const bool disabled = !canSlot.empty() || !swapBlocked.empty();
+            ImGui::BeginDisabled(disabled);
+            if (ImGui::SmallButton(TextFormat("Slot##%s", id.c_str()))) {
+                if (gSkillSlotRequest) gSkillSlotRequest(id, true);
+                else Skills_Slot(st, id);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                if (!canSlot.empty()) ImGui::SetTooltip("%s", canSlot.c_str());
+                else if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
+            }
+            ImGui::EndDisabled();
         }
-        if (ImGui::IsItemHovered()) {
-            if (!canSlot.empty()) ImGui::SetTooltip("%s", canSlot.c_str());
-            else if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
-        }
-        ImGui::EndDisabled();
     }
     ImGui::Separator();
     const int spent = Skills_PointsSpent(st, d.id);
@@ -1879,10 +2003,14 @@ static void DrawSkills() {
     if (spent > 0) {
         if (manuals > 0) {
             if (ImGui::Button(TextFormat("Retrain %s (uses a retraining manual: %d points back)", d.name.c_str(), spent))) {
-                inventory.remove("retraining_manual", 1);
-                Skills_Respec(st, d.id);
+                if (gSkillSpendRequest) gSkillSpendRequest(kSkillRetrainPrefix + d.id); // (#5648: joined, the server decides)
+                else Skills_Retrain(st, inventory, d.id);
             }
-        } else ImGui::TextDisabled("A retraining manual (crafted: cloth, charcoal, planks) gives back every point of this tree.");
+        } else {
+            ImGui::PushTextWrapPos(0.0f); // (#3379) it ran off the panel's right edge
+            ImGui::TextDisabled("A retraining manual (crafted: cloth, charcoal, planks) gives back every point of this tree.");
+            ImGui::PopTextWrapPos();
+        }
     }
     ImGui::EndChild();
 }
@@ -1967,7 +2095,7 @@ static void DrawTeam() {
         ImGui::TextColored(ImVec4(0.88f, 0.66f, 0.25f, 1.0f), "%s", team ? team->name.c_str() : "Your team");
         ImGui::SameLine(); ImGui::TextDisabled("1 member");
         ImGui::Separator();
-        ImGui::Text("%s (you)  - owner", settings.mpName.empty() ? "You" : settings.mpName.c_str());
+        ImGui::Text("%s (you)  - owner", settings.mpName.empty() ? "You" : Settings_LocalNameOrDefault(settings.mpName).c_str());
         ImGui::Dummy(ImVec2(0, 8 * s));
         ImGui::TextWrapped("You are a team of one. Quests, tiers and claims belong to the team. In multiplayer, invite others to share them: Multiplayer on the main menu.");
         ImGui::EndChild();
@@ -2118,7 +2246,7 @@ static void SuitSlot(float cell) {
     if (ImGui::InvisibleButton("suit", ImVec2(cell, cell)) && !OpenIfAlt(Suit_Worn()) && !cursorStack.empty() && Suit_IsSuit(cursorStack.id)) {
         const std::string id = cursorStack.id;
         ReturnCursorStack();
-        if (Suit_Wear(id)) Audio_Play(Sfx::Build, 0.4f, 1.2f);
+        if (Suit_Wear(id)) Audio_PlayOn(Sfx::Equip, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
     }
     const bool hover = ImGui::IsItemHovered();
     dl->AddRectFilled(p, q, IM_COL32(30, 36, 48, 230), 4.0f);
@@ -2153,6 +2281,10 @@ static void ModuleSlot(int i, float cell) {
     ImGui::PopID();
 }
 
+// (#3349 unit tests) Where the armour slots and the You panel's visible area were last drawn.
+namespace { struct { ImVec2 slotMin[kArmourSlots], slotMax[kArmourSlots], panelMin, panelMax, previewMin, previewMax; } youTest; }
+static float gYouNeed = 0.0f; // (#3349) the height the You panel's slot columns took last frame (window padding included)
+
 // An armour slot (#1220): the piece worn there; holding a piece for this slot, a click wears it (the one there comes out);
 // empty-handed, a click takes it off. Joined games send the op (ArmourOp); the ArmourWorn reply updates the mirror.
 static void ArmourSlotUI(int slot, float cell) {
@@ -2161,6 +2293,7 @@ static void ArmourSlotUI(int slot, float cell) {
     const std::string worn = survival.worn.id[slot];
     const std::string wornData = survival.worn.data[slot];
     const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
+    youTest.slotMin[slot] = p; youTest.slotMax[slot] = q;
     const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn);
     if (click) {
         if (gNetClient) { // (#3345) joined: the server is authoritative; the ArmourWorn reply updates survival.worn
@@ -2173,9 +2306,9 @@ static void ArmourSlotUI(int slot, float cell) {
             if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
                 const std::string id = cursorStack.id, data = cursorStack.data;
                 ReturnCursorStack();
-                if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+                if (Armour_Wear(survival.worn, inventory, id, data)) Audio_PlayOn(Sfx::Equip, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.3f);
             }
-            else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+            else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_PlayOn(Sfx::Equip, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.3f); }
         }
     }
     const bool hover = ImGui::IsItemHovered() || gTestHoverArmour == slot; // (#1220) a scenario shows an armour slot's tooltip
@@ -2219,9 +2352,12 @@ static void PreviewWidget(ImTextureID tex, ImVec2 size, float& turn) {
 
 // The player panel (#822; #887: sized to its area, the top right of the Inventory screen): the suit and the off hand on the
 // left, the turning preview filling the rest, the module slots under it, and what else is carried.
-// (#913 review) The slots down the left (suit and off hand, modules under them; the off hand's help in its tooltip, spare suits
-// and modules behind a button), and the preview, the panel's feature, in all the rest at its full height. Fits 1080 p.
+// (#913 review) The slots down the left (suit, modules under it; spare suits and modules behind a button), the armour in a
+// column beside them (#3349: under the modules the legs and feet were cut off), and the preview, the panel's feature, in all
+// the rest at its full height.
 static void DrawYou() {
+    youTest.panelMin = ImGui::GetWindowPos();
+    youTest.panelMax = ImVec2(youTest.panelMin.x + ImGui::GetWindowSize().x, youTest.panelMin.y + ImGui::GetWindowSize().y);
     ImGui::TextUnformatted("You");
     ImGui::Separator();
     const float avW = ImGui::GetContentRegionAvail().x, avH = ImGui::GetContentRegionAvail().y;
@@ -2232,44 +2368,41 @@ static void DrawYou() {
     // a short panel scrolls rather than shrinking them (a height fit had made them half the grid's).
     const float big = gGridCell > 0.0f ? gGridCell : 54.0f * GameUI_Scale();
     const float cell = big;
+    const float startX = ImGui::GetCursorScreenPos().x;
     ImGui::BeginGroup();
     ImGui::TextDisabled("Suit");
     SuitSlot(big); // (#1161: the off hand moved beside the bin, under the hotbar)
     int fitted = 0; for (const std::string& m : Suit_Modules()) fitted += m.empty() ? 0 : 1;
     ImGui::TextDisabled("Modules %d/%d", fitted, slots);
     for (int i = 0; i < slots; ++i) { if (i % modCols) ImGui::SameLine(0.0f, 4.0f); ModuleSlot(i, cell); }
-    ImGui::TextDisabled("Armour");
-    for (int a = 0; a < kArmourSlots; ++a) { if (a % modCols) ImGui::SameLine(0.0f, 4.0f); ArmourSlotUI(a, cell); }
     if (ImGui::SmallButton("Spare parts")) ImGui::OpenPopup("##spares");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Spare suits and modules you carry: wear or fit them");
     if (ImGui::BeginPopup("##spares")) { Suit_DrawCarried(); ImGui::EndPopup(); }
     ImGui::EndGroup();
+    float bottom = ImGui::GetItemRectMax().y;
+    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::BeginGroup();
+    ImGui::TextDisabled("Armour");
+    for (int a = 0; a < kArmourSlots; ++a) { if (a % 2) ImGui::SameLine(0.0f, 4.0f); ArmourSlotUI(a, cell); }
+    ImGui::EndGroup();
     ImGui::PopFont();
-    const float leftW = ImGui::GetItemRectSize().x;
-    ImGui::SameLine(0.0f, 12.0f);
+    bottom = std::max(bottom, ImGui::GetItemRectMax().y);
+    gYouNeed = bottom - ImGui::GetWindowPos().y + ImGui::GetScrollY() + ImGui::GetStyle().WindowPadding.y;
+    const float leftW = ImGui::GetItemRectMax().x - startX;
     // The player, turning; drag over it to turn it: the rest of the panel, full height (the size is the render target's
-    // next frame: GameUI_PrepareFrame).
-    previewWant = ImVec2(std::max(120.0f, avW - leftW - 16.0f), std::max(160.0f, avH - 4.0f));
+    // next frame: GameUI_PrepareFrame). (#3349) Where the columns leave less than the render target's narrowest (a large
+    // interface size), it goes under them at the panel's width instead of being cut off at the right edge.
+    const float minW = 120.0f * GameUI_Scale();
+    const bool beside = avW - leftW - 16.0f >= minW;
+    if (beside) ImGui::SameLine(0.0f, 12.0f);
+    previewWant = ImVec2(beside ? avW - leftW - 16.0f : std::max(minW, avW), std::max(160.0f, avH - 4.0f));
     if (previewDrawn) PreviewWidget((ImTextureID)(intptr_t)preview.texture.id, ImVec2((float)preview.texture.width, (float)preview.texture.height), previewTurn);
     else ImGui::Dummy(previewWant);
+    youTest.previewMin = ImGui::GetItemRectMin(); youTest.previewMax = ImGui::GetItemRectMax();
 }
 
 // The stats panel (#887, the bottom right of the Inventory screen): what changes the player's numbers. The suit's
 // multipliers, the skill perks' (#883; they stack with the suit's), and room for team bonuses and timed effects.
-static const char* PerkStatName(const std::string& stat) {
-    static const struct { const char* id; const char* name; } kNames[] = {
-        { "rock_speed", "Rock strokes" }, { "ore_speed", "Ore strokes" }, { "rock_radius", "Rock stroke reach" }, { "ore_yield", "Ore per stroke" },
-        { "stone_yield", "Stone of the rock's kind" }, { "gem_sense", "Gem formations in the ore scan" }, { "pick_wear", "Pick wear" },
-        // (#919) the other trees
-        { "soil_speed", "Soil strokes" }, { "soil_radius", "Soil stroke reach" }, { "shovel_wear", "Shovel wear" },
-        { "chop_speed", "Chops" }, { "log_yield", "Logs per tree" }, { "axe_wear", "Axe wear" },
-        { "fibre_yield", "Fibre per bush" }, { "stone_find", "Loose stone" }, { "crop_yield", "Crop per harvest" },
-        { "seed_yield", "Seeds per harvest" }, { "break_speed", "Taking parts down" }, { "walk_speed", "Walk" },
-        { "fall_safe", "Safe landing speed" }, { "hunger", "Hunger" }, { "cold", "Cold felt" },
-        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" } };
-    for (const auto& n : kNames) if (stat == n.id) return n.name;
-    return stat.c_str();
-}
 static void DrawStats() {
     ImGui::TextUnformatted("Stats");
     ImGui::Separator();
@@ -2279,14 +2412,15 @@ static void DrawStats() {
     ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.0f, 1.0f), "Suit");
     const SuitStats& su = Suit_Stats();
     const std::pair<const char*, std::string> rows[] = {
+        // (#3349) armour first: the last rows fell below the fold
+        { "Armour", TextFormat("%.1f", survival.resist.armour) },
+        { "Load", TextFormat("%s %.0f kg", LoadClass_Name(survival.loadClass), survival.loadKg) },
         { "Oxygen", TextFormat("x%.2f", su.oxygen) }, { "Power", TextFormat("x%.2f", su.power) },
         { "Jet fuel", TextFormat("x%.2f", su.jetFuel) }, { "Thrust", TextFormat("x%.2f", su.jetThrust) },
         { "Walk", TextFormat("x%.2f", su.walk) }, { "Lamp", TextFormat("x%.2f", su.lamp) },
         { "Hunger", TextFormat("x%.2f", su.food) }, { "Underwater O2", TextFormat("x%.1f", su.underwater) },
-        { "Cold felt", TextFormat("%.0f%%", su.cold * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472)
-        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" },
-        { "Armour", TextFormat("%.1f", survival.resist.armour) },
-        { "Load", TextFormat("%s %.0f kg", LoadClass_Name(survival.loadClass), survival.loadKg) } };
+        { "Cold felt", TextFormat("%.0f%%", Survival_ColdShare(su, survival.worn) * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472, #3668) worn cold_share armour counts, as in the hunger drain
+        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" } };
     // (#887, #1148) Labels in a column as wide as the longest one, never wrapped (stretched columns squeezed them to a letter
     // a line in a narrow panel); two stats to a row only where both pairs fit, else one.
     const int nRows = (int)(sizeof(rows) / sizeof(rows[0]));
@@ -2326,7 +2460,8 @@ static void DrawStats() {
                 for (const auto& [s2, per] : p->effects) if (s2 == stat) from += (from.empty() ? "" : ", ") + p->name + (p->ranks > 1 ? TextFormat(" %d", r) : "");
         for (const SynergyDef& y : Skills_Synergies()) // (#3362)
             for (const auto& [s2, v] : y.effects) if (s2 == stat && Skills_SynergyActive(st, y)) from += (from.empty() ? "" : ", ") + y.name;
-        ImGui::Text("%s x%.2f", PerkStatName(stat), m);
+        if (stat == "riposte_window") ImGui::Text("%s %.1f s", Skills_StatName(stat), m - 1.0); // (#3362) seconds, not a multiplier
+        else ImGui::Text("%s x%.2f", Skills_StatName(stat), m);
         ImGui::SameLine(); ImGui::TextDisabled("(%s)", from.c_str());
         ++shown;
     }
@@ -2370,7 +2505,8 @@ static void DrawInventoryScreen() {
     ImGui::SameLine();
     ImGui::BeginChild("invright", ImVec2(0.0f, 0.0f), false, ImGuiWindowFlags_NoScrollbar);
     const float h = ImGui::GetContentRegionAvail().y;
-    ImGui::BeginChild("you", ImVec2(0.0f, h * 0.50f), true); // (#891: scrolls when the large text doesn't fit)
+    // (#891: scrolls when the large text doesn't fit; #3349: taller than half when the slots need it, the stats scroll)
+    ImGui::BeginChild("you", ImVec2(0.0f, std::max(h * 0.50f, std::min(gYouNeed, h * 0.70f))), true);
     DrawYou();
     ImGui::EndChild();
     ImGui::BeginChild("stats", ImVec2(0.0f, 0.0f), true);
@@ -2387,16 +2523,124 @@ static bool PointerOutsideWindows() {
 }
 
 static bool tabWindowJustOpened = true, tabWindowUnsaved = false; // (#1080) place it from settings on opening; a move or resize to save
+// (#1695) The tube filter window: the run's up to 16 items (click one to take it off), then every item (click to add).
+static void DrawTubeFilter(Scene& world) {
+    Planetoid* b = Planetoid::find(tubeFilter.body);
+    Plot* pl = b && b->plots ? b->plots->byId(tubeFilter.plot) : nullptr;
+    const ConduitRun* run = nullptr;
+    if (pl) for (const ConduitRun& r : pl->belts) if (r.id == tubeFilter.run && r.kind == ConduitKind::Tube) run = &r;
+    auto close = [] { tubeFilter.open = false; inventoryOpen = false; };
+    if (!run) { close(); return; } // taken up
+    if (!TubeFilter_InReach(world, *b, *pl, *run)) { close(); GameUI_Toast("Too far from it"); return; }
+    // The run's filter is the truth; a change just asked for is shown while the host's answer is on its way.
+    if (tubeFilter.draft != run->filter && GetTime() - tubeFilter.sentAt > 1.0) tubeFilter.draft = run->filter; // wall-clock: network wait
+    std::vector<std::string> next = tubeFilter.draft;
+    const float s = GameUI_Scale(), gap = 4.0f, cell = 30.0f * s;
+    constexpr int kCols = 8;
+    const ImVec2 D = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(D.x * 0.5f, D.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.10f, 0.14f, 0.85f)); // the game window's colour
+    bool open = true;
+    if (ImGui::Begin("Tube filter", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Applies to the whole tube run.");
+        ImGui::TextDisabled("Items already inside still arrive.");
+        ImGui::TextDisabled(next.empty() ? "Empty: carries everything" : "Carries only these (click one to take it off).\nAn empty filter carries everything.");
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        auto slot = [&](const std::string& id, bool marked) {
+            const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
+            const bool clicked = ImGui::InvisibleButton("slot", ImVec2(cell, cell));
+            if (!ImGui::IsItemVisible()) return clicked;
+            const bool hover = ImGui::IsItemHovered();
+            dl->AddRectFilled(p, q, IM_COL32(30, 32, 36, 220), 4.0f);
+            if (!id.empty()) DrawItemIcon(dl, p, cell, id);
+            dl->AddRect(p, q, hover ? IM_COL32(200, 200, 200, 255) : marked ? IM_COL32(255, 230, 90, 255) : IM_COL32(70, 72, 78, 255), 4.0f, 0, marked ? 2.0f : 1.0f);
+            if (hover && !id.empty()) { const ItemDef* d = itemDB.find(id); ImGui::SetTooltip("%s", d ? d->name.c_str() : id.c_str()); }
+            return clicked;
+        };
+        for (int i = 0; i < kTubeFilterMax; ++i) {
+            if (i % kCols != 0) ImGui::SameLine(0.0f, gap);
+            ImGui::PushID(i);
+            const std::string id = i < (int)tubeFilter.draft.size() ? tubeFilter.draft[i] : std::string();
+            if (slot(id, false) && !id.empty()) next.erase(next.begin() + i);
+            ImGui::PopID();
+        }
+        if (ImGui::Button("Clear")) next.clear();
+        ImGui::SameLine();
+        if (ImGui::Button("Close")) open = false;
+        ImGui::Separator();
+        const float width = kCols * cell + (kCols - 1) * gap;
+        ImGui::SetNextItemWidth(width);
+        ImGui::InputTextWithHint("##tubesearch", "search items", tubeFilter.search, sizeof(tubeFilter.search));
+        std::string f = tubeFilter.search;
+        for (char& c : f) c = (char)tolower(c);
+        ImGui::BeginChild("tubeitems", ImVec2(width + ImGui::GetStyle().ScrollbarSize, 4.0f * (cell + ImGui::GetStyle().ItemSpacing.y)));
+        dl = ImGui::GetWindowDrawList();
+        int n = 0;
+        for (const ItemDef& d : itemDB.items()) {
+            if (IsWildcardItem(d.id)) continue;
+            std::string name = d.name;
+            for (char& c : name) c = (char)tolower(c);
+            if (!f.empty() && name.find(f) == std::string::npos && d.id.find(f) == std::string::npos) continue;
+            if (n++ % kCols != 0) ImGui::SameLine(0.0f, gap);
+            ImGui::PushID(d.id.c_str());
+            const bool in = std::find(next.begin(), next.end(), d.id) != next.end();
+            if (slot(d.id, in) && !in) {
+                if ((int)next.size() < kTubeFilterMax) next.push_back(d.id);
+                else GameUI_Toast("The filter is full");
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    if (next != tubeFilter.draft) {
+        tubeFilter.draft = next;
+        tubeFilter.sentAt = GetTime(); // wall-clock: network wait
+        TubeFilter_Request(world, *b, *pl, tubeFilter.run, next);
+    }
+    if (!open) close();
+}
+
+void GameUI_OpenTubeFilter(uint64_t body, uint32_t plot, int run) {
+    Planetoid* b = Planetoid::find(body);
+    Plot* pl = b && b->plots ? b->plots->byId(plot) : nullptr;
+    if (!pl) return;
+    tubeFilter = {};
+    for (const ConduitRun& r : pl->belts) if (r.id == run) tubeFilter.draft = r.filter;
+    tubeFilter.open = true; tubeFilter.body = body; tubeFilter.plot = plot; tubeFilter.run = run;
+    container.open = false; databaseOpen = false;
+    inventoryOpen = true;
+}
+
+// (#889 follow-up) The HUD is hidden while a window is open, but the window's own messages still show.
+static void DrawWindowToast() {
+    const ImGuiIO& io = ImGui::GetIO();
+    const float s = GameUI_Scale();
+    if (GetTime() < toastUntil) {
+        ImDrawList* fg = ImGui::GetForegroundDrawList();
+        const float fs = ImGui::GetFontSize();
+        const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, toast.c_str());
+        const float margin = 24.0f * s; // (the screen's bottom margin, as the window had before #1080)
+        const ImVec2 at((io.DisplaySize.x - sz.x) * 0.5f, io.DisplaySize.y - margin - sz.y * 0.5f);
+        fg->AddRectFilled(ImVec2(at.x - 10, at.y - 4), ImVec2(at.x + sz.x + 10, at.y + sz.y + 4), IM_COL32(10, 14, 20, 235), 4.0f);
+        fg->AddText(ImGui::GetFont(), fs, at, IM_COL32(255, 230, 90, 255), toast.c_str());
+    }
+}
+
 void GameUI_Draw(Scene& world) {
     uiWorld = &world;
+    inventory.onHand = &cursorStack; // (#5637)
     RecipeBook_Update(); // new recipes: a toast
     RunCraftQueue(); // (#824) queued crafts, window open or not
     BarterUI_Draw(); // (#3781) the caravan's barter window, open or not
-    if (!inventoryOpen) { SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
+    if (!inventoryOpen) { PickupUI_Close(); SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tubeFilter.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
+    if (tubeFilter.open) { DrawTubeFilter(world); DrawWindowToast(); return; } // (#1695)
     if (cursorStack.empty()) cursorCredited = false; // (#1728)
     if (cursorStack.heat > 0.0f) cursorStack.heat = std::max(0.0f, cursorStack.heat - GameFrameTime() / Inventory::kCoolSeconds); // held, it cools as in a cell (#580)
     CheckContainer(world);
     hoverGrid = nullptr; hoverSlot = -1; // (set again as the grids are drawn: #862)
+    depositKey = false;
     if (container.open && screen != GameScreen::Inventory) screen = GameScreen::Inventory; // a chest or machine opens beside your items
     const ImGuiIO& io = ImGui::GetIO();
     const float s = GameUI_Scale();
@@ -2492,20 +2736,11 @@ void GameUI_Draw(Scene& world) {
         }
         if (items) ImGui::Columns(1);
         ImGui::EndChild();
+        PickupUI_Draw(); // (#5637) the pickup rules pop-up
     }
     ImGui::End();
     ImGui::PopStyleColor();
-    // (#889 follow-up) The HUD is hidden while the window is open, but the window's own messages (the bin, Deposit, crafting)
-    // still show: over the window's bottom edge, on a dark backing.
-    if (GetTime() < toastUntil) {
-        ImDrawList* fg = ImGui::GetForegroundDrawList();
-        const float fs = ImGui::GetFontSize();
-        const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, toast.c_str());
-        const float margin = 24.0f * s; // (the screen's bottom margin, as the window had before #1080)
-        const ImVec2 at((io.DisplaySize.x - sz.x) * 0.5f, io.DisplaySize.y - margin - sz.y * 0.5f);
-        fg->AddRectFilled(ImVec2(at.x - 10, at.y - 4), ImVec2(at.x + sz.x + 10, at.y + sz.y + 4), IM_COL32(10, 14, 20, 235), 4.0f);
-        fg->AddText(ImGui::GetFont(), fs, at, IM_COL32(255, 230, 90, 255), toast.c_str());
-    }
+    DrawWindowToast();
     // The database (#826): a pop-up over the game window, opened by alt-clicking an item (at its page) or the Database
     // button; browse on from there (links, search, Back). Like Factorio's Factoriopedia.
     if (databaseOpen) {
@@ -2520,7 +2755,7 @@ void GameUI_Draw(Scene& world) {
     }
     // The item rules (#862), once a frame: the mouse and keys with the slot under the mouse (Alt-clicks open the database).
     const bool heldBefore = !cursorStack.empty(); // (#894: only a stack already held when the click came may be dropped by it)
-    if (!io.KeyAlt && !databaseOpen) {
+    if (!io.KeyAlt && !databaseOpen && !PickupUI_IsOpen()) {
         SlotInput in;
         in.lPress = ImGui::IsMouseClicked(ImGuiMouseButton_Left); in.rPress = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
         in.mPress = ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
@@ -2539,11 +2774,16 @@ void GameUI_Draw(Scene& world) {
         if (screen == GameScreen::Catalog) grids.push_back(&catalogGrid);
         SlotRules_SetHeld(&cursorStack);
         SlotRules_SetGrids(grids);
-        SlotRules_Frame(in, hoverGrid, hoverSlot);
+        // A press that drops from the slot under the mouse is not also a deposit.
+        if (in.dropKey && cursorStack.empty() && hoverGrid && !hoverGrid->infinite() && !hoverGrid->at(hoverSlot).empty()) depositKey = false;
+        // (#5637) Ctrl+right-click on your own item: its pickup rule (a plain right-click still takes half or puts one down)
+        if (in.rPress && in.ctrl && PickupUI_CtrlRightClick(hoverGrid == &playerGrid ? hoverSlot : -1, cursorStack)) SlotRules_Cancel();
+        else SlotRules_Frame(in, hoverGrid, hoverSlot);
     }
+    if (depositKey) DepositNearby();
     // A click outside every window drops the held stack (right-click: one unit) at the feet (#564). Only a stack held before
     // this click, and only outside every window even while a cell's button is active (#894: a pickup click dropped it).
-    if (heldBefore && !cursorStack.empty() && PointerOutsideWindows()) {
+    if (heldBefore && !cursorStack.empty() && PointerOutsideWindows() && !PickupUI_IsOpen()) {
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) DropCursor(cursorStack.centi);
         else if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) DropCursor(100);
     }
@@ -2603,7 +2843,14 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
             cursorCredited = true;
             return;
         }
-        ++inventory.muted; inventory.addInstance(id, data, heat); --inventory.muted;
+        ++inventory.muted;
+        if (inventory.addInstance(id, data, heat) < 0) { // full: the record spills as a pile at the feet, not lost
+            InvSlot dropped; dropped.id = id; dropped.centi = 100; dropped.heat = heat; dropped.data = data;
+            --inventory.muted;
+            Combat_Drop(LocalSession(), dropped);
+            return;
+        }
+        --inventory.muted;
         return;
     }
     if (cursorStack.empty()) {
@@ -2628,7 +2875,7 @@ void GameUI_InitPickupFeed() {
     inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink);
     // (#1728) a machine finishing a recipe counts for this game's own quest book, whether or not anyone takes the item (the local
     // player's world: single player, and a host's own player; a server's teams are credited by Host_Start's hook on top of this)
-    gFactoryMade = [](uint64_t, uint32_t, const std::string& item, int count) { QuestBook_NoteMade(item, count); };
+    gFactoryMade = [](uint64_t, uint32_t, const std::string& item, int count) { QuestBook_NoteMade(item, count, true); }; // (#2358) factory: Host_Start credits the claim's team, not the mirror
 }
 
 // (#604) Your teammates on the HUD: each one's name and health (offline ones greyed), on the left under the quests; only
@@ -2769,7 +3016,7 @@ void GameUI_DrawHUD(Scene& world) {
     }
     if (inventory.overflowed) { GameUI_Toast("Inventory full: some items were lost"); inventory.overflowed = false; }
     DrawPickups(); // #208
-    StatusBar_Draw(ForgePlay_LeftPanel()); // (#1777) status effects, left edge (also while piloting)
+    StatusBar_Draw(ForgePlay_LeftPanel(), &LocalSession().survival.status); // (#1777) status effects, left edge (also while piloting)
     if (ship.piloted) {
         DrawText(TextFormat("SHIP  %.0f m/s", relSpeed(ship.velocity)), w - 220, 70, 20, SKYBLUE);
         DrawHudToast();
@@ -2883,15 +3130,28 @@ std::vector<std::string> GameUI_QueueToHold(const std::vector<std::pair<std::str
 int GameUI_CraftQueueLength() { int n = 0; for (const QueuedCraft& c : craftQueue) n += c.left; return n; }
 void GameUI_SelectRecipe(int recipe) { selectedRecipe = recipe; recipePageOpen = recipe >= 0; } // (#921: its page open)
 bool GameUI_ClosePopout() { // (#921) Esc: a pop-out closes before the window does
+    if (inventoryOpen && PickupUI_IsOpen()) { PickupUI_Close(); return true; } // (#5637)
+    if (GameUI_TubeFilterOpen()) { tubeFilter.open = false; inventoryOpen = false; return true; } // (#1695) Esc closes the filter window, nothing hidden behind it
     if (inventoryOpen && assemblyWinOpen && screen == GameScreen::Crafting) { assemblyWinOpen = false; return true; } // (#1723 s3) Esc closes the assembly window first
     if (inventoryOpen && recipePageOpen && screen == GameScreen::Crafting) { recipePageOpen = false; return true; }
     return inventoryOpen && screen == GameScreen::Quests && QuestTree_ClosePopout();
 }
 
 // (#826) the database pop-up from outside the window's clicks (tests; later a key or a link from quests)
-void GameUI_OpenDatabase(const std::string& id) { inventoryOpen = true; if (!id.empty()) HelpManual_OpenItem(id); databaseOpen = true; }
+void GameUI_OpenDatabase(const std::string& id) { tubeFilter.open = false; inventoryOpen = true; if (!id.empty()) HelpManual_OpenItem(id); databaseOpen = true; }
 bool GameUI_DatabaseOpen() { return inventoryOpen && databaseOpen; }
 
+// (#6734) pure: the hint line's rect at the preferred y, moved below the hotbar (or above it when no room below) so it never
+// crosses the slots; the caller widens the hotbar rect left to include the off hand.
+static Rectangle KeyHintsRect(int x, float lineW, int fs, Rectangle hotbar, int screenH, int prefY) {
+    int y = std::clamp(prefY, 0, std::max(0, screenH - fs));
+    if (hotbar.width > 0.0f && y < hotbar.y + hotbar.height && y + fs > hotbar.y) {
+        const int below = (int)(hotbar.y + hotbar.height) + 2;
+        if (below + fs <= screenH) y = below;
+        else { const int above = (int)hotbar.y - fs - 2; y = above >= 0 ? above : std::clamp(below, 0, std::max(0, screenH - fs)); }
+    }
+    return { (float)x, (float)y, lineW, (float)fs };
+}
 // (#827) The key hints line along the bottom: from the key bindings (so a rebound key shows as it is), at the interface
 // size; Settings > Gameplay > Key hints: Auto (fades out after your first 2 hours played in this world), Always, Off.
 static void DrawKeyHints(int x, int y) {
@@ -2914,7 +3174,10 @@ static void DrawKeyHints(int x, int y) {
     const float s = GameUI_HudScale(); // (#925) the HUD's size
     int fs = (int)(20 * s);
     while (fs > 12 && x + MeasureText(line.c_str(), fs) > GetScreenWidth() - (int)(8 * s)) fs -= 2; // (#891: as large as the screen's width allows)
-    DrawText(line.c_str(), x, std::min(y, GetScreenHeight() - fs - (int)(8 * s)), fs, Fade(RAYWHITE, alpha)); // (larger text: kept on screen)
+    Rectangle clear = settings.showHotbar ? HudWidgetRect(kHudHotbar) : Rectangle{}; // (#6734) clear of the hotbar and off hand
+    if (clear.width > 0.0f) clear.x -= (float)(int)(82 * s); // off hand: one slot plus its gap, left of the hotbar
+    const Rectangle r = KeyHintsRect(x, (float)MeasureText(line.c_str(), fs), fs, clear, GetScreenHeight(), y);
+    DrawText(line.c_str(), (int)r.x, (int)r.y, fs, Fade(RAYWHITE, alpha)); // (larger text: kept on screen)
 }
 void GameUI_InstallKeyHints() { gKeyHintsHook = DrawKeyHints; }
 
@@ -2937,6 +3200,21 @@ TEST(GameUIToastSeam, SuppressedToastsDoNotCount) {
     settings.showToasts = true;
     GameUI_Toast("shown");
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
+}
+
+TEST(KeyHintsLayout, BelowHotbarAt960x540) {
+    // 960x540, HUD scale 0.6: hotbar size 38, width 407, centre (480, 502.2) -> top 483.2; pref y 510, fs 12.
+    const Rectangle hb{ 276.5f, 483.2f, 407.0f, 38.0f };
+    const Rectangle r = KeyHintsRect(10, 900.0f, 12, hb, 540, 510);
+    EXPECT_EQ(r.y, 523.0f);
+    EXPECT_LE(r.y + r.height, 540.0f);
+    EXPECT_FALSE(CheckCollisionRecs(r, hb));
+    // 1920x1080, scale 1: hotbar top 972.8, height 64; pref y 1050 stays.
+    const Rectangle big{ 756.5f, 972.8f, 694.0f, 64.0f };
+    EXPECT_EQ(KeyHintsRect(10, 1200.0f, 20, big, 1080, 1050).y, 1050.0f);
+    // No room below (hotbar at the very bottom): above it instead.
+    const Rectangle low{ 276.5f, 520.0f, 407.0f, 38.0f };
+    EXPECT_EQ(KeyHintsRect(10, 900.0f, 12, low, 540, 510).y, 506.0f);
 }
 
 TEST(GameUIDepositKey, FiresOnlyWithoutBuildToolAndChestsNearby) {
@@ -3119,6 +3397,52 @@ TEST(GameUiCursor, TheStackOnTheCursorKeepsItsFreshness) {
     cursorStack = InvSlot{}; cursorCredited = false;
 }
 
+// ---- Unit tests (#3349): all four armour slots inside the You panel, with the most module slots a suit has ----
+TEST(GameUiYouPanel, AllFourArmourSlotsAreInsideThePanel) {
+    UnitTest::EnsureItemDB();
+    const float uiScale0 = settings.uiScale;
+    const SuitState suit0 = LocalSession().suit;
+    LocalSession().suit.fitted.assign(6, ""); // the explorer suit's 6: the tallest slot column
+    for (const float size : { 1.0f, 1.5f }) // the Interface size setting
+    for (const ImVec2 D : { ImVec2(1920.0f, 1080.0f), ImVec2(1280.0f, 720.0f) }) {
+        SCOPED_TRACE(TextFormat("%.0f x %.0f at %.0f%%", D.x, D.y, size * 100.0f));
+        HeadlessImGui ui;
+        ImGui::GetIO().DisplaySize = D;
+        // GameUI_Scale reads the raylib screen height (none here): the interface size setting makes up the game's scale.
+        settings.uiScale = 1.0f;
+        const float headless = GameUI_Scale(), want = size * 2.0f * std::clamp(D.y / 1080.0f, 0.6f, 2.0f);
+        settings.uiScale = want / headless;
+        ImGuiStyle& st = ImGui::GetStyle();
+        st.ScaleAllSizes(want);
+        st.FontScaleMain = want;
+        gYouNeed = 0.0f;
+        for (int f = 0; f < 4; ++f) { // (the panel's height follows the frame before)
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0.15f * D.x, 0.15f * D.y)); // the game window's default 70% of the screen (#1080)
+            ImGui::SetNextWindowSize(ImVec2(0.7f * D.x, 0.7f * D.y));
+            ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+            ImGui::Dummy(ImVec2(0.0f, 34.0f * want)); // the tab row
+            ImGui::Separator();
+            ImGui::BeginChild("screen", ImVec2(0.0f, 0.0f), false);
+            gGridCell = SlotCellFor(ImGui::GetContentRegionAvail());
+            DrawInventoryScreen();
+            ImGui::EndChild();
+            ImGui::End();
+            ImGui::Render();
+        }
+        int inside = 0;
+        for (int a = 0; a < kArmourSlots; ++a)
+            inside += youTest.slotMin[a].x >= youTest.panelMin.x && youTest.slotMin[a].y >= youTest.panelMin.y &&
+                      youTest.slotMax[a].x <= youTest.panelMax.x && youTest.slotMax[a].y <= youTest.panelMax.y;
+        EXPECT_EQ(inside, 4) << "panel bottom " << youTest.panelMax.y << ", feet slot bottom " << youTest.slotMax[3].y;
+        EXPECT_GE(youTest.previewMin.x, youTest.panelMin.x);
+        EXPECT_LE(youTest.previewMax.x, youTest.panelMax.x) << "the preview is cut off at the right";
+    }
+    gGridCell = 0.0f; gYouNeed = 0.0f;
+    settings.uiScale = uiScale0;
+    LocalSession().suit = suit0;
+}
+
 // (#3802) Food picked up with the mouse, split, shifted to the hotbar or put down again is no fresher than it was.
 TEST(GameUiCursor, MovingAStackBetweenCellsKeepsItsFreshness) {
     UnitTest::EnsureItemDB();
@@ -3195,8 +3519,14 @@ TEST(GameUiRecipePage, AClickOpensItBesideTheRecipeCraftOneQueuesAndEscClosesItF
     EXPECT_TRUE(GameUI_InventoryOpen()) << "the window stays";
     EXPECT_FALSE(GameUI_ClosePopout()) << "Esc again: nothing open, the window closes (main.cpp toggles it)";
 
+    recipePageOpen = true; tubeFilter.open = true; // (#1695) the tube filter window over it
+    EXPECT_TRUE(GameUI_ClosePopout()) << "Esc closes the filter window, and main.cpp does nothing more";
+    EXPECT_FALSE(GameUI_TubeFilterOpen());
+    EXPECT_FALSE(GameUI_InventoryOpen());
+    EXPECT_TRUE(recipePageOpen) << "the pop-up behind it is left alone";
+    recipePageOpen = false;
+
     craftQueue.clear(); selectedRecipe = -1;
-    GameUI_ToggleInventory();
     terrainTool.creative = creative0;
 }
 #endif
@@ -3482,8 +3812,232 @@ TEST(GameUiCraftRequest, ChestPullElseRecursive) {
     inventory.clear();
 }
 
+TEST(AudioToastCues, CircleBacklashToastsOverTheWindow) { // (#4024)
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt";
+    ASSERT_TRUE(Transmute_Load()) << "resources/data/transmute.txt";
+    const MagicPlayerState magic = LocalSession().magic;
+    const float health = LocalSession().survival.health;
+    const Container saved = container;
+    LocalSession().magic.strain = 100.0f;
+    container.type = PartType::TransmutationCircle;
+    ContainerGrid out(1);
+    out.slots = { { "iron_ingot", 1 } };
+    const int t0 = GameUI_TestToastCount();
+    out.chargeCircleStrain(0, 0);
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
+    container = saved;
+    LocalSession().magic = magic;
+    LocalSession().survival.health = health;
+}
+
 TEST(AudioToastCues, StrainCueNameResolves) {
     EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the circle-strain cue (#4024)";
     EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
+// ---- Unit tests (#1723): a new survival player clicks a tool's cell and assembles it with the window's own buttons ----
+// (#3907, #5589) `joined`: a joined client, whose part buttons and Assemble ask the server and change nothing here.
+static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // at 1280 x 720; `uiScale` is the Interface size setting
+    UnitTest::EnsureItemDB(); Composed_Load();
+    HeadlessImGui ui;
+    const float uiScale0 = settings.uiScale;
+    settings.uiScale = uiScale * (2.0f * 720.0f / 1080.0f) / (GameUI_Scale() / (settings.uiScale > 0.0f ? settings.uiScale : 1.0f));
+    ImGui::GetStyle().ScaleAllSizes(GameUI_Scale()); // as GameUI_ApplyStyleScale does in the game at 720 p
+    ImGui::GetStyle().FontScaleMain = GameUI_Scale();
+    const bool creative0 = terrainTool.creative;
+    const Inventory inv0 = inventory;
+    terrainTool.creative = false;
+    inventory = Inventory{}; // nothing ever obtained
+    inventory.add("stone", 4); inventory.add("oak_planks", 2); inventory.add("fibre", 2);
+    inventory.add("stone_pick_head", 1); // knapped from the recipe page: its discovery shows the pickaxe's cell
+    craftQueue.clear(); recipePageOpen = false; assemblyWinOpen = false; selectedRecipe = -1; recipeTest.composedCls.clear();
+    assemblyWin = AssemblyWin{};
+    GameUI_ShowScreen(GameScreen::Crafting);
+    auto frame = [&](ImVec2 m, bool down) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(m.x, m.y); io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+        ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::SetCursorPosX(640.0f);
+        ImGui::BeginChild("craftcol", ImVec2(0.0f, 0.0f));
+        DrawCrafting();
+        ImGui::EndChild();
+        ImGui::End();
+        ImGui::Render();
+    };
+    auto click = [&](ImVec2 m) { frame(m, false); frame(m, true); frame(m, false); frame(m, false); };
+    const ImVec2 away(5.0f, 5.0f);
+    for (int k = 0; k < 3; ++k) frame(away, false);
+    { // the pickaxe's recipe is near the end of the grid: turned to with the mouse wheel, as a player does
+        ImGuiWindow* grid = nullptr;
+        for (ImGuiWindow* c : ImGui::GetCurrentContext()->Windows)
+            if (strstr(c->Name, "/recipes_")) grid = c;
+        ASSERT_NE(grid, nullptr);
+        for (int k = 0; k < 100; ++k) {
+            recipeTest.composedCls.clear(); // where the cell is this frame
+            frame(away, false);
+            if (!recipeTest.composedCls.empty() && grid->InnerClipRect.Contains(recipeTest.composedCell)) break;
+            const ImVec2 over(grid->Pos.x + 4.0f, grid->Pos.y + 4.0f);
+            frame(over, false); ImGui::GetIO().AddMouseWheelEvent(0.0f, -1.0f); frame(over, false);
+        }
+    }
+    ASSERT_FALSE(recipeTest.composedCls.empty()) << "a composed cell can be scrolled to";
+    click(recipeTest.composedCell);
+    ASSERT_TRUE(assemblyWinOpen);
+    ASSERT_EQ(assemblyWin.cls, "tool_pickaxe");
+    for (int k = 0; k < 3; ++k) frame(away, false);
+    {
+        const ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
+        ASSERT_NE(w, nullptr);
+        EXPECT_GE(w->Pos.x, 0.0f);
+        EXPECT_GE(w->Pos.y, 0.0f);
+        EXPECT_LE(w->Pos.x + w->Size.x, 1280.0f) << "x " << w->Pos.x << " w " << w->Size.x;
+        EXPECT_LE(w->Pos.y + w->Size.y, 720.0f) << "the whole window is on screen: y " << w->Pos.y << " h " << w->Size.y;
+        EXPECT_EQ(w->ScrollMax.y, 0.0f) << "only the part rows scroll, never Assemble: h " << w->Size.y;
+    }
+    // The button with that label: part buttons are in the window's scrolling child (turned with the mouse wheel), the
+    // footer's in the window itself. Found by sweeping the mouse down the left edge, then clicked.
+    auto press = [&](const char* label) {
+        ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
+        if (!w) return false;
+        ImGuiWindow* parts = nullptr;
+        for (ImGuiWindow* c : ImGui::GetCurrentContext()->Windows)
+            if (c->ParentWindow == w) parts = c;
+        if (!parts) return false;
+        auto sweep = [&](ImGuiWindow* in) {
+            const ImGuiID id = in->GetID(label);
+            const float pad = in == w ? ImGui::GetStyle().WindowPadding.x : 0.0f;
+            for (float y = in->Pos.y; y < std::min(in->Pos.y + in->Size.y, 720.0f); y += 4.0f) {
+                const ImVec2 m(in->Pos.x + pad + 4.0f, y);
+                frame(m, false); frame(m, false);
+                if (ImGui::GetCurrentContext()->HoveredId == id) { click(m); frame(away, false); return true; }
+            }
+            return false;
+        };
+        if (sweep(w)) return true;
+        const ImVec2 over(parts->Pos.x + 4.0f, parts->Pos.y + 4.0f);
+        auto wheel = [&](float by) { frame(over, false); ImGui::GetIO().AddMouseWheelEvent(0.0f, by); frame(over, false); frame(over, false); };
+        wheel(100.0f); // back to the top
+        for (int k = 0; k < 40; ++k) {
+            if (sweep(parts)) return true;
+            if (parts->Scroll.y >= parts->ScrollMax.y) break;
+            wheel(-1.0f);
+        }
+        return false;
+    };
+    const NetRole role0 = gNetRole;
+    const auto request0 = gCraftRequest;
+    const auto assemble0 = gAssembleRequest;
+    std::vector<std::string> asked, sent;
+    if (joined) {
+        gNetRole = NetRole::Client;
+        gCraftRequest = [&](int, const std::string& output, int, bool, bool) { asked.push_back(output); };
+        gAssembleRequest = [&](const std::string& cls, const AssemblySlots& a) { sent = { cls, a.head, a.handle, a.binding }; };
+    }
+    ASSERT_TRUE(press("stone_pick_head (1)"));
+    if (joined) {
+        ASSERT_TRUE(press("wood_handle"));
+        ASSERT_TRUE(press("fibre_binding"));
+        EXPECT_EQ(asked, (std::vector<std::string>{ "wood_handle", "fibre_binding" })) << "the server is asked for the parts";
+        EXPECT_EQ(inventory.count("wood_handle") + inventory.count("fibre_binding"), 0) << "and nothing is crafted here";
+        EXPECT_EQ(inventory.count("oak_planks"), 2);
+        inventory.add("wood_handle", 2); inventory.add("fibre_binding", 2); // the server's answer
+        ASSERT_TRUE(press("wood_handle (2)"));
+        ASSERT_TRUE(press("fibre_binding (2)"));
+        ASSERT_TRUE(press("Assemble"));
+        EXPECT_EQ(sent, (std::vector<std::string>{ "tool_pickaxe", "stone_pick_head", "wood_handle", "fibre_binding" })) << "the server is asked to assemble";
+        EXPECT_EQ(inventory.count("tool_pickaxe"), 0) << "and no item the server doesn't know";
+        EXPECT_EQ(inventory.count("stone_pick_head"), 1);
+        EXPECT_EQ(inventory.count("wood_handle"), 2);
+        EXPECT_EQ(inventory.count("fibre_binding"), 2);
+        gNetRole = role0; gCraftRequest = request0; gAssembleRequest = assemble0;
+    } else {
+    ASSERT_TRUE(press("wood_handle")) << "none held: the button crafts them";
+    ASSERT_TRUE(press("fibre_binding"));
+    EXPECT_EQ(inventory.count("wood_handle"), 2);
+    EXPECT_EQ(inventory.count("fibre_binding"), 2);
+    ASSERT_TRUE(press("Assemble"));
+    EXPECT_GE(inventory.findInstance("tool_pickaxe", Composed_MakeData("stone")), 0);
+    EXPECT_EQ(inventory.count("oak_planks"), 0);
+    EXPECT_EQ(inventory.count("fibre"), 0);
+    }
+    assemblyWinOpen = false; assemblyWin = AssemblyWin{}; recipeTest.composedCls.clear(); selectedRecipe = -1;
+    GameUI_ToggleInventory();
+    inventory = inv0; terrainTool.creative = creative0;
+    settings.uiScale = uiScale0;
+}
+TEST(GameUiAssembly, AHeadsUsedByButtonOpensTheWindow) { // (#5530) no recipe line: the page's button leads to the shape
+    UnitTest::EnsureItemDB(); Composed_Load();
+    HeadlessImGui ui;
+    const bool creative0 = terrainTool.creative;
+    const Inventory inv0 = inventory;
+    terrainTool.creative = false;
+    inventory = Inventory{};
+    inventory.add("stone", 4);
+    craftQueue.clear(); assemblyWinOpen = false; assemblyWin = AssemblyWin{};
+    int head = -1;
+    for (int k = 0; k < (int)itemDB.recipes().size(); ++k) if (itemDB.recipes()[k].output == "stone_pick_head") head = k;
+    ASSERT_GE(head, 0);
+    inventory.noteObtained("stone_pick_head", 1.0);
+    GameUI_ShowScreen(GameScreen::Crafting);
+    GameUI_SelectRecipe(head);
+    auto frame = [&](ImVec2 m, bool down) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(m.x, m.y); io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+        ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+        DrawCrafting();
+        ImGui::End();
+        ImGui::Render();
+    };
+    const ImVec2 away(5.0f, 5.0f);
+    recipeTest.usedByShape = ImVec2();
+    for (int k = 0; k < 4; ++k) frame(away, false);
+    const ImVec2 at = recipeTest.usedByShape;
+    ASSERT_GT(at.x, 0.0f) << "the head's page lists the pickaxe under Used by";
+    frame(at, false); frame(at, true); frame(at, false); frame(at, false);
+    EXPECT_TRUE(assemblyWinOpen);
+    EXPECT_EQ(assemblyWin.cls, "tool_pickaxe");
+    assemblyWinOpen = false; assemblyWin = AssemblyWin{}; recipePageOpen = false; selectedRecipe = -1;
+    GameUI_ToggleInventory();
+    inventory = inv0; terrainTool.creative = creative0;
+}
+TEST(GameUiAssembly, ATitaniumLineDoesNotHideTheShapesCell) { // (#5530) one cell a tool: the stone route and the titanium line
+    UnitTest::EnsureItemDB(); Composed_Load();
+    HeadlessImGui ui;
+    const bool creative0 = terrainTool.creative;
+    const Inventory inv0 = inventory;
+    terrainTool.creative = false;
+    craftQueue.clear(); recipePageOpen = false; assemblyWinOpen = false; selectedRecipe = -1;
+    GameUI_ShowScreen(GameScreen::Crafting);
+    auto draw = [&] {
+        for (int k = 0; k < 3; ++k) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+            ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+            DrawCrafting();
+            ImGui::End();
+            ImGui::Render();
+        }
+    };
+    inventory = Inventory{}; // the titanium line known, its head not carried; a stone pickaxe's parts carried
+    for (const char* id : { "titanium_pick_head", "steel_rod" }) inventory.noteObtained(id, 1.0);
+    inventory.add("stone_pick_head", 1); inventory.add("wood_handle", 2);
+    draw();
+    EXPECT_EQ(recipeTest.cells["tool_pickaxe"].first, 1);
+    EXPECT_TRUE(recipeTest.cells["tool_pickaxe"].second) << "the stone parts make it";
+    inventory = Inventory{}; // only the titanium line can make it
+    inventory.add("titanium_pick_head", 1); inventory.add("steel_rod", 1);
+    draw();
+    EXPECT_EQ(recipeTest.cells["tool_pickaxe"].first, 1);
+    EXPECT_TRUE(recipeTest.cells["tool_pickaxe"].second) << "the titanium line makes it";
+    GameUI_ToggleInventory();
+    inventory = inv0; terrainTool.creative = creative0;
+}
+TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) { ClickAssembleAStonePickaxe(1.0f); }
+TEST(GameUiAssembly, TheSameClicksAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f); }
+TEST(GameUiAssembly, AJoinedClientAsksTheServerToAssemble) { ClickAssembleAStonePickaxe(1.0f, true); }
+TEST(GameUiAssembly, AJoinedClientAsksTheServerToAssembleAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f, true); }
 #endif

@@ -51,7 +51,9 @@ uint64_t Animals_LockOn();
 bool Animals_LockOnWorld(Scene& world, DVec3& out); // (#1218) the locked creature's centre (world); false without a lock
 int Animals_MeleeHits();
 const struct MeleeState& Animals_Melee();
+void Animals_TestSetHome(int index, Vector3 bodyLocal); // (#3690 tests) where a cave creature goes back to
 void Animals_TestPin(int index, Vector3 bodyLocal, Vector3 faceLocal); // (#1216 tests) a dummy held in place
+bool Animals_TestDrawnCentre(Scene& world, int index, Vector3& render);  // (#1712 tests) its centre where it is drawn this frame
 void Animals_TestFlee(int index, Vector3 fromLocal, float seconds); // (#1850 tests) it flees a threat at a fixed point (not the player)
 void Animals_TestMakeElite(int index, int modifierId); // (#3355 tests) makes animal `index` an elite of that modifier id (0: plain)
 // (#1223) Cave creature spawning: spawned so far, the sites found in the last pass; spawn on the next update; forget the chunks.
@@ -70,6 +72,8 @@ void Animals_ApplyFx(const MsgCreatureFx& m);
 enum class ProjKind : uint16_t;
 void Animals_FxShot(uint32_t id, uint64_t body, const DVec3& pos, Vector3 vel, ProjKind kind, uint64_t owner);
 void Animals_FxEnded(uint32_t id);
+struct Animals_LastShot { bool valid = false, led = false; Vector3 from{}, target{}, targetVel{}, vel{}; float speed = 0.0f; };
+void Animals_LastShotInfo(Animals_LastShot* out); // (#3296 tests) snapshot of the last ThrowAt launch
 int Animals_ProjectilesThrown();
 int Animals_ProjectileHits();
 int Animals_Thefts();
@@ -139,7 +143,11 @@ void Animals_HitTrace(bool on);
 int Animals_HitTraceCount();
 const std::string& Animals_HitTraceLog();
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
+Vector3 Animals_CentreOf(int index);                           // (#3391) body-local centre; (0,0,0): no such animal
+bool Animals_Resists(int index, const struct DamageEvent& e);  // (#3391) the creature resists a component of the hit
 bool Animals_HitEvent(int index, const struct DamageEvent& e, float* dealtOut = nullptr);
+// (#5529) The same hit by `session` (0: the local player): a joined player's kill credits them, not the host's player.
+bool Animals_HitBySession(int index, const struct DamageEvent& e, uint32_t session);
 const struct StatusState* Animals_Status(int index);         // (#1215 tests) its status effects (nullptr: no such animal)
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)
 bool Animals_StaggerNet(uint64_t netId, float seconds); // (#3433) the host staggers a creature by netId (a joined player's parry); false: no such animal
@@ -181,17 +189,19 @@ struct DamageEvent;
 class Inventory;
 struct InvSlot; // (#3474) the kill credit's gear list, by const reference only
 struct RemoteHit { bool known = false, parried = false, dodged = false, blocked = false; float dealt = 0.0f; }; // (#3290) what the server's copy of the player made of a bite (known=false: the host could not tell)
-inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote;
+inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote; // (#3685) known=false also for a hit held for a parry
 // (#3907) A host: a creature's strike at a joined player missed (from `source`, world space): its client captions it.
 inline std::function<void(uint32_t session, uint64_t creature, const DVec3& source)> gAnimalMissRemote;
 // (#3907) The caption of a creature's shot that reached a player (shot: 1 stone, 2 spear, 3 dart), the host's and a joined client's.
 const char* Animals_ShotCaption(uint8_t shot, bool parried, bool dodged, bool blocked);
+void Animals_NoteRemoteStrike(uint64_t netId, const RemoteHit& rh, float raw); // (#3685) a held creatureStrike's outcome: bite memory, Vampiric leech
 // (#3474) A host: a creature fell to an effect (burn, bleed, poison, a blast) of a joined player's hit: its drops go to that session.
 inline std::function<bool(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear)> gAnimalKillCredit;
 // (#3421) A host: a joined player's own gear roll as a contributor to a kill (no drops, no quest count); false: they left.
 inline std::function<bool(uint32_t session, const InvSlot& gear)> gAnimalGearCredit;
 inline std::function<int(uint32_t session)> gAnimalSessionLevel; // that player's combat level (the gear roll's odds)
 inline std::function<void(uint32_t session, int tier)> gAnimalKillInsight; // (#3666) a joined player's kill: research insight for their team
+inline std::function<void(uint32_t session, const std::string& species, bool hostile)> gAnimalKillMilestone; // (#3770) a joined player's credited kill
 inline std::function<std::string(uint32_t session)> gAnimalSessionName; // (#3515) a joined player's name, "" if unknown (a pile's owner)
 // Feed (its food from `inv`) or take its product (into `inv`; the tool must be in `inv`) for a remote player; false with why.
 bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before, // before: the items it may change, as they were

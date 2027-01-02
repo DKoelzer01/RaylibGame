@@ -196,6 +196,14 @@ void EnsureSlotsLoaded() { // (#1723) assembly_slots.txt: class | head part | he
 }
 } // namespace
 
+bool Composed_SlotCounts(const std::string& cls, int& head, int& handle, int& binding) {
+    EnsureSlotsLoaded();
+    const auto it = gSlots.find(cls);
+    if (it == gSlots.end()) return false;
+    head = it->second.headCount; handle = it->second.handleCount; binding = it->second.bindingCount;
+    return true;
+}
+
 bool Composed_IsHeadPartOf(const std::string& cls, const std::string& itemId) {
     const ComposedClass* c = Composed_Class(cls);
     return c && !MaterialOf(itemId, HeadPartName(*c)).empty();
@@ -254,7 +262,8 @@ bool Composed_Assemble(const std::string& cls, const AssemblySlots& slots, Inven
         binding = MaterialOf(slots.binding, "binding");
         if (binding.empty()) return fail(AssemblyWhy::WrongPart);
     }
-    Inventory after = inv; after.journal = false; // availability and room first, on a copy (#1449)
+    PackTable scratch;
+    Inventory after = inv.trial(scratch); // availability and room first, on a copy (#1449)
     const int q = after.takeHeadParts(slots.head, d.headCount); // (#1613) forged heads first, plain count 100
     if (q < 0 || !after.removeAmount(slots.handle, d.handleCount) ||
         (!binding.empty() && !after.removeAmount(slots.binding, d.bindingCount))) return fail(AssemblyWhy::NotEnough);
@@ -705,6 +714,23 @@ TEST(Composed, AssembleFromSlots) { // (#1723) plain parts: the copy's record is
     EXPECT_EQ(inv.count("wood_handle"), 0);
     EXPECT_EQ(inv.count("leather_binding"), 0);
     EXPECT_EQ(inv.countInstances("tool_pickaxe"), 1);
+}
+
+TEST(Composed, StoneHammerAssemblesAndForgesBronze) { // (#5374) the ladder's first anvil step: a stone hammer hafted from stone_hammer_head must keep head "stone" and pass the bronze gate
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Inventory inv;
+    inv.add("stone_hammer_head", 1); inv.add("wood_handle", 1);
+    AssemblySlots s; s.head = "stone_hammer_head"; s.handle = "wood_handle"; // binding empty: the class default
+    InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+    ASSERT_TRUE(Composed_Assemble("tool_hammer", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::Ok);
+    EXPECT_EQ(Composed_HeadOf("tool_hammer", out.data), std::string("stone"));
+    EXPECT_EQ(Composed_HammerTier("tool_hammer", out.data), 1);
+    EXPECT_EQ(Forge_JobTier("rough_bronze_pick_head"), 1);
+    EXPECT_EQ(Forge_JobTier("bronze_pick_head"), 1);
+    EXPECT_EQ(Composed_AnvilStrike("tool_hammer", out.data, Forge_JobTier("rough_bronze_pick_head")), AnvilStrike::Ok);
+    EXPECT_EQ(Composed_AnvilStrike("tool_hammer", out.data, Forge_JobTier("bronze_pick_head")), AnvilStrike::Ok);
 }
 
 TEST(Composed, AssembleHammerFromMetalHeads) { // (#1723) every metal head assembles a hammer

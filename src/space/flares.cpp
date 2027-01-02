@@ -65,7 +65,7 @@ bool Flares_ThrowFromPlayer(Scene& world, float burnSeconds) {
     }
     if (!inventory.remove("flare", 1)) return false;
     Flares_Throw(*body, eye + Vector3Scale(look, 0.4f), Vector3Scale(dir, kFlareThrowSpeed), burnSeconds);
-    Audio_Play(Sfx::Build, 0.4f, 1.6f);
+    Audio_Play(Sfx::FlareThrow, 0.4f, 1.6f);
     return true;
 }
 

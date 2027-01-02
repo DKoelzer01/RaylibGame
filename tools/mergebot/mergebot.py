@@ -18,6 +18,7 @@ def flag(name):
 # behaves as the bot deployed before the train until the deploy sets them.
 TRAIN = flag("TRAIN")
 TRAIN_REVERT = flag("TRAIN_REVERT")
+PLANNER = "planner"
 TRAIN_BASES = set(os.environ.get("TRAIN_BASES", "staging").split(","))
 INTERVAL = int(os.environ.get("INTERVAL", "120"))
 CYCLES = int(os.environ.get("CYCLES", "0"))  # 0 = forever
@@ -179,7 +180,7 @@ def ci_known_ok(run_id, base=None, pr=None):
         found = True
         pats = list(extra)
         try:
-            for line in open(os.path.join(jd, "known_failures.txt")):
+            for line in open(os.path.join(jd, "known_failures.txt"), errors="replace"):
                 if line.strip() and not line.lstrip().startswith("#"):
                     p = [x.strip() for x in line.split("|")]
                     if len(p) >= 2:
@@ -187,7 +188,7 @@ def ci_known_ok(run_id, base=None, pr=None):
         except OSError:
             pass
         try:
-            for line in open(os.path.join(jd, "fail_lines.txt")):
+            for line in open(os.path.join(jd, "fail_lines.txt"), errors="replace"):  # lines are cut by bytes
                 if "-> FAIL" in line and not any(re.search(p, line) for p in pats):
                     if pr is None:
                         return False, flaky
@@ -277,6 +278,22 @@ def disable_auto_merge(pr):
     if not DRY:
         gql("mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}", {"id": pr["node_id"]})
     pr["auto_merge"] = None
+
+
+def release_auto_merge(pr, labels, state):
+    """(#5983) Turn auto-merge off again when `ready` was removed from a PR the bot turned it on for (state "automerged").
+    The API's auto_merge.enabled_by is only an account, which the bot's token may share with a person, so the bot's own
+    record decides: auto-merge a person turned on is not in it. No API call unless there is something to turn off."""
+    n, mine = pr["number"], state.setdefault("automerged", [])
+    if n not in mine:
+        return
+    if pr.get("auto_merge"):
+        if pr["draft"] or "ready" in labels:
+            return
+        log("#%s: auto-merge is on but 'ready' was removed: turning it off" % n)
+        disable_auto_merge(pr)
+    if not DRY:
+        mine.remove(n)  # off now: if someone turns it on again, that one is not the bot's
 
 
 def failing_checks(sha):
@@ -412,6 +429,7 @@ def cycle(method, state):
             if base not in MANAGED:
                 handle_stack(pr, state)
                 continue
+            release_auto_merge(pr, labels, state)  # (#5983)
             if pr["draft"] or "ready" not in labels:
                 continue
             held = manual_ci_red(sha)  # (#5559)
@@ -440,6 +458,9 @@ def cycle(method, state):
                         try:
                             gql("mutation($id:ID!,$m:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$m}){clientMutationId}}",
                                 {"id": pr["node_id"], "m": method})
+                            mine = state.setdefault("automerged", [])  # (#5983)
+                            mine.append(n)
+                            del mine[:-500]
                             log("#%s: enabled auto-merge (%s) into %s" % (n, method, base))
                         except Exception as e:
                             # GitHub refuses auto-merge on a PR whose required checks already passed: "clean status",
@@ -603,6 +624,26 @@ def revert_pr(n, base, run):
     return rn
 
 
+def step_timeouts(run_id):
+    """(#5452) ["scenarios-1.log: ran 87 of 108, 21 never ran", ...] for the scenario steps of the run that their time limit ended
+    (save_summary.sh writes one "did not finish, its step's timeout ended it" line per step)."""
+    out = []
+    for f in sorted(glob.glob("/ci/*/%s/*/fail_lines.txt" % run_id)):
+        try:
+            with open(f, errors="replace") as fh:  # save_summary.sh cuts lines by bytes: a character can be split
+                lines = fh.read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            m = re.match(r"step: (\S+) -> FAIL: did not finish, its step's timeout ended it(?: \(ran (\d+) of (\d+) planned)?", line)
+            if m and m.group(2):
+                ran, planned = int(m.group(2)), int(m.group(3))
+                out.append("%s: ran %d of %d, %d never ran" % (m.group(1), ran, planned, max(planned - ran, 0)))
+            elif m:
+                out.append("%s: count of scenarios that never ran unknown" % m.group(1))
+    return out
+
+
 def judge_batch(base, run, ts, state):
     """One completed batch run on base: green moves the baseline; red with a NEW failure names the culprit."""
     ok, _ = (True, []) if run["conclusion"] == "success" else ci_known_ok(run["id"], base)
@@ -610,15 +651,21 @@ def judge_batch(base, run, ts, state):
         ts["green"] = run["head_sha"]
         log("train %s: batch run %s green at %s" % (base, run["id"], run["head_sha"][:8]))
         return
+    cut = step_timeouts(run["id"])  # (#5452) a killed step is not a flake: say what never ran
+    timed_out = "Timed out: %s. " % "; ".join(cut) if cut else ""
     green = ts.get("green")
     if not green:
         post_once(state, "train:%s:%s" % (base, run["id"]), "mergebot: %s batch red, no green baseline" % base,
-                  "Batch run %s on %s (%s) has a new failure and no earlier green batch is known: %s" % (run["id"], base, run["html_url"], run["head_sha"][:8]))
+                  "Batch run %s on %s (%s) has a new failure and no earlier green batch is known: %s. %s" % (
+                      run["id"], base, run["html_url"], run["head_sha"][:8], timed_out))
         return
     prs = batch_prs(green, run["head_sha"])
     culprit, suspects, why = pick_culprit(prs, pr_touches_code)
+    if cut:
+        why = why.replace(": a flake is likelier", "")
     body = "Batch run %s on %s (%s) is red with a new failure. PRs since the last green batch (%s): %s. " % (
         run["id"], base, run["html_url"], green[:8], ", ".join("#%s" % n for n in prs) or "none")
+    body += timed_out
     if culprit and TRAIN_REVERT and culprit not in ts.setdefault("reverted", []):
         if DRY:
             log("train %s: would revert #%s (%s)" % (base, culprit, why))
@@ -635,6 +682,61 @@ def judge_batch(base, run, ts, state):
     post_once(state, "train:%s:%s" % (base, run["id"]), "mergebot: %s batch red" % base, body)
 
 
+
+
+def push_red(state):
+    """Newest completed pr-checks push run on staging: green clears prior red posts, red posts once per failure set."""
+    runs = req("GET", "/repos/%s/actions/workflows/pr-checks.yml/runs?branch=staging&event=push&per_page=20" % REPO)["workflow_runs"]
+    runs.sort(key=lambda r: r["created_at"], reverse=True)
+    run = next((r for r in runs if r["status"] == "completed" and r.get("conclusion") != "cancelled"), None)
+    if run is None:
+        return
+    if run.get("conclusion") == "success":
+        state["pushred"] = {"green": run["head_sha"]}
+        state["posted"] = [k for k in state.get("posted", []) if not str(k).startswith("pushred:staging:")]
+        return
+    if run.get("conclusion") not in ("failure", "timed_out"):
+        return
+    try:
+        jobs = req("GET", "/repos/%s/actions/runs/%s/jobs?per_page=100" % (REPO, run["id"]))["jobs"]
+    except Exception as e:
+        log("push_red jobs error", e)
+        return
+    failing_jobs = sorted((j for j in jobs if j.get("conclusion") in ("failure", "timed_out")), key=lambda j: j["name"])
+    failing = [j["name"] for j in failing_jobs]
+    causes = []
+    for j in failing_jobs:
+        steps = [s["name"] for s in j.get("steps") or [] if s.get("conclusion") in ("failure", "timed_out")]
+        if steps:
+            causes.append("%s: %s" % (j["name"], ", ".join(steps)))
+        elif j.get("conclusion") == "timed_out":
+            causes.append("%s: timed out" % j["name"])
+        else:
+            causes.append(j["name"])
+    if not causes:
+        causes = ["CI ok"]
+    failing = causes
+    signature = ",".join(failing)
+    green = state.get("pushred", {}).get("green") or next((r["head_sha"] for r in runs[1:] if r.get("conclusion") == "success"), None)
+    try:
+        prs = batch_prs(green, run["head_sha"]) if green else []
+    except Exception as e:
+        log("push_red batch_prs error", e)
+        return
+    recipient = "dewey"
+    if len(prs) == 1:
+        try:
+            pr = req("GET", "/repos/%s/pulls/%s" % (REPO, prs[0]))
+            recipient = lane_owner(pr, task_lanes_for(prs[0]))
+        except Exception as e:
+            log("push_red pull error", e)
+            return
+    subject = "mergebot: staging push run %s red (%s)" % (run["id"], ", ".join(failing))
+    body = "Staging push run %s (%s) is red at %s. Failing jobs: %s. Merged PRs: %s." % (
+        run["id"], run.get("html_url", ""), run["head_sha"], ", ".join(failing),
+        ", ".join("#%s" % n for n in prs) or "none")
+    post_once(state, "pushred:staging:" + signature, subject, body, to=recipient)
+    post_once(state, "pushred:staging:planner:" + signature, subject, body, to=PLANNER)
 
 
 def train(state):
@@ -681,6 +783,10 @@ def main():
                 log("label_merged error", e)
             if TRAIN:
                 train(state)
+            try:
+                push_red(state)
+            except Exception as e:
+                log("push_red error", e)
         except Exception as e:
             log("cycle error", e)
         if not DRY:

@@ -1,8 +1,11 @@
 #include "skillplay.h"
+#include "animals.h" // (#3675) the spell hit
+#include "../engine/factory.h"
 #include "combat.h"
 #include "projectiles.h" // (#3433) ProjSpawn: the shot the launcher's speed, crit and recover perks change
 #include "creaturetier.h"
 #include "skills.h"
+#include "survival.h"
 #include "playersession.h"
 #include "terraintool.h"
 #include "tools.h"
@@ -41,9 +44,8 @@ namespace {
         if (k <= 0) return;
         levelUps += k;
         for (const std::string& id : up) {
-            const SkillDef* d = Skills_Find(id);
             const int lv = Skills_Level(s, id);
-            GameUI_Toast(TextFormat("%s %d: a point to spend (Skills)", d ? d->name.c_str() : id.c_str(), lv));
+            GameUI_Toast(Skills_LevelUpText(id, lv).c_str());
         }
     }
     float OnStat(const char* stat) { return (float)Skills_Stat(LocalSession().skills, stat); }
@@ -85,6 +87,7 @@ void SkillPlay_Init() {
     Skills_Load();
     gSkillEvent = OnEvent;
     gSkillStat = OnStat;
+    gFactoryCooked = [](uint32_t to, int count) { if (!to && gSkillEvent) gSkillEvent("cook", count, Vector3{}); }; // (#3361) our own cook
     // (#3376) Why: the Skills tab and the host ask each frame, the scan runs 4x a second.
     gSkillNearestStation = []() { return stationDist; };
 }
@@ -129,6 +132,16 @@ void SkillPlay_ApplyMeleePerks(const SkillState& s, const std::string& heldItem,
     if (e.fromBehind) e.amount *= (float)SkillPlay_MeleeStatOf(s, heldItem, "backhit");
 }
 
+void SkillPlay_ApplyRiposte(const SkillState& s, SurvivalState& sv, const std::string& heldItem, DamageEvent& e) {
+    if (Skills_WeaponSkill(heldItem) != "blades") return;
+    const double window = Skills_Stat(s, "riposte_window") - 1.0; // 0 while the synergy is off
+    if (window <= 0.0 || SimTime() - sv.riposteParryAt > window) return;
+    const float bonus = (float)Skills_Stat(s, "riposte_bonus");
+    e.amount *= bonus;
+    e.extraAmount *= bonus;
+    sv.riposteParryAt = -1e9; // one hit
+}
+
 // (#3433) The slotted combat keystones' conditions on one landed hit: the stat of each condition, the held item's skill for the
 // knife poison, and the flags. Only e.amount, e.status (when still None) and e.crit change.
 void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem, DamageEvent& e, float targetHealthFrac, float targetFlatArmour, float playerHealthFrac, bool airborneOrDodged, bool fromFront) {
@@ -151,21 +164,48 @@ void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem
     }
 }
 
+namespace {
+    // (#3477) One hit's events for `skill`, in a fight worth `fight` in all (SkillPlay_MeleeXp x kFightHits).
+    std::vector<SkillXpEvent> FightEvents(const std::string& skill, double fight, float targetMaxHealth, bool killed, float dealt, float healthBefore, double* paid, int element) {
+        std::vector<SkillXpEvent> out;
+        double frac = 1.0;
+        if (dealt >= 0.0f && healthBefore >= 0.0f && targetMaxHealth > 0.0f) frac = std::clamp((double)std::min(dealt, healthBefore) / targetMaxHealth, 0.0, 1.0); // overkill does not count
+        double share = frac * kHitShare;
+        if (paid) { share = std::min(share, std::max(0.0, kHitShare - *paid)); *paid += share; } // a healer cannot be farmed past the hit share
+        if (share > 0.0) out.push_back({ "hit_" + skill, fight * share, element });
+        if (killed) out.push_back({ "kill_" + skill, fight * (1.0 - kHitShare), element }); // melee too now
+        return out;
+    }
+}
+
 // (#3433) (#3477) The XP events of one landed hit, in order: melee and ranged both pay the hit; both pay the kill too when it took
 // the last health. A whole fight pays SkillPlay_MeleeXp x kFightHits: kHitShare of it in hits (the hit's damage share of the
 // creature's max health, capped by `paid` across the fight's hits), the rest in the kill. Nothing when the item trains no skill.
 std::vector<SkillXpEvent> SkillPlay_HitEvents(bool ranged, const std::string& item, float damage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite, float dealt, float healthBefore, double* paid) {
-    std::vector<SkillXpEvent> out;
     const std::string skill = ranged ? Skills_RangedSkill(item) : Skills_WeaponSkill(item);
-    if (skill.empty()) return out;
+    if (skill.empty()) return {};
     const double fight = SkillPlay_MeleeXp(damage, targetMaxHealth, speciesId, elite) * kFightHits; // (#3355) melee and ranged share the XP formula
-    double frac = 1.0;
-    if (dealt >= 0.0f && healthBefore >= 0.0f && targetMaxHealth > 0.0f) frac = std::clamp((double)std::min(dealt, healthBefore) / targetMaxHealth, 0.0, 1.0); // overkill does not count
-    double share = frac * kHitShare;
-    if (paid) { share = std::min(share, std::max(0.0, kHitShare - *paid)); *paid += share; } // a healer cannot be farmed past the hit share
-    if (share > 0.0) out.push_back({ "hit_" + skill, fight * share });
-    if (killed) out.push_back({ "kill_" + skill, fight * (1.0 - kHitShare) }); // melee too now
-    return out;
+    return FightEvents(skill, fight, targetMaxHealth, killed, dealt, healthBefore, paid, -1);
+}
+
+std::vector<SkillXpEvent> SkillPlay_SpellHitEvents(DamageType element, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite, float dealt, float healthBefore, double* paid) {
+    const double fight = SkillPlay_MeleeXp(0.0f, targetMaxHealth, speciesId, elite) * kFightHits; // damage 0: the lowest gear tier, so no penalty
+    return FightEvents("arcane", fight, targetMaxHealth, killed, dealt, healthBefore, paid, (int)element);
+}
+
+void SkillPlay_SpellHitCreature(int creature, const DamageEvent& e) {
+    // (#3355) read before the hit: after a kill the creature is gone.
+    const std::string speciesId = Animals_SpeciesOf(creature).first;
+    const bool elite = Animals_EliteOf(creature) != 0;
+    const float hpBefore = Animals_HealthOf(creature);
+    double paid = Animals_XpPaidOf(creature);
+    float maxHp = 0.0f, walk = 0.0f, run = 0.0f;
+    Animals_SpeciesStats(speciesId, maxHp, walk, run);
+    float dealt = 0.0f;
+    const bool fell = Animals_HitEvent(creature, e, &dealt);
+    for (const SkillXpEvent& ev : SkillPlay_SpellHitEvents(e.type, maxHp, fell, speciesId, elite, dealt, hpBefore, &paid))
+        if (gSkillEvent) gSkillEvent(ev.event.c_str(), ev.n, Vector3{});
+    if (!fell) Animals_SetXpPaid(creature, paid);
 }
 
 void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite, bool killed, float dealt, float healthBefore, double* paid) {
@@ -228,22 +268,29 @@ void SkillPlay_DefendXp(const char* kind, float damage, const char* loadClass) {
     if (gSkillEvent) gSkillEvent(event.c_str(), n, Vector3{});
 }
 
+int SkillPlay_WalkEvents(double& walked, const Player& p, float dt) {
+    if (!p.grounded || p.flyMode) return 0;
+    const Vector3 flat = Vector3Subtract(p.velocity, Vector3Scale(p.up, Vector3DotProduct(p.velocity, p.up)));
+    walked += std::min(Vector3Length(flat), 20.0f) * dt; // (capped: a fling across the ground is not a walk)
+    int n = 0;
+    while (walked >= 10.0) { walked -= 10.0; ++n; }
+    return n;
+}
+
 // (#919) Athletics and Survival XP from the player's own step: distance walked on the ground (not flying, not in a
 // vehicle: this runs on foot only), and a night lived through.
 void SkillPlay_Step(Scene& world, float dt) {
     static double walked = 0.0, nightFor = 0.0;
     static bool night = false;
     Player& p = LocalSession().player;
+    Factory::SetCookSpeed(0, (int)std::lround(Skills_Stat(LocalSession().skills, "cook_speed") * 100.0)); // (#3361)
     // (#3376) The nearest station, scanned 4x a second (the Skills tab asks every frame); a sim clock that went back
     // means a new world or a load, so the scan starts over.
     if (SimTime() < nextStationScan - 1.0) nextStationScan = 0.0;
     if (SimTime() >= nextStationScan) { nextStationScan = SimTime() + 0.25; stationDist = SkillPlay_StationDistance(world); }
     if (LocalSession().survival.dead) { nightFor = 0.0; night = false; return; } // (a death breaks the night)
-    if (p.grounded && !p.flyMode) {
-        const Vector3 flat = Vector3Subtract(p.velocity, Vector3Scale(p.up, Vector3DotProduct(p.velocity, p.up)));
-        walked += std::min(Vector3Length(flat), 20.0f) * dt; // (capped: a fling across the ground is not a walk)
-        while (walked >= 10.0) { walked -= 10.0; if (gSkillEvent) gSkillEvent("walk_10m", 1.0, Vector3{}); }
-    }
+    for (int n = SkillPlay_WalkEvents(walked, p, dt); n > 0; --n)
+        if (gSkillEvent) gSkillEvent("walk_10m", 1.0, Vector3{});
     // The sun's height over the player's horizon: down below -0.05, up over +0.05 (the band between: dusk and dawn).
     const float sunUp = Vector3DotProduct(Vector3Normalize(p.up), Vector3Normalize(world.sunDirection));
     if (sunUp < -0.05f) { night = true; nightFor += dt; }
@@ -268,6 +315,23 @@ struct SkillEventRecorder {
     }
     ~SkillEventRecorder() { gSkillEvent = old; }
 };
+}
+
+TEST(SkillPlaySpell, HitAndKillPayArcaneAndKeepTheElement) { // (#3675)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    EXPECT_EQ(Skills_Find("arcane")->group, "combat");
+    double paid = 0.0;
+    const std::vector<SkillXpEvent> ev = SkillPlay_SpellHitEvents(DamageType::Heat, 40.0f, true, "", false, 40.0f, 40.0f, &paid);
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0].event, "hit_arcane");
+    EXPECT_EQ(ev[1].event, "kill_arcane");
+    EXPECT_NEAR(ev[0].n + ev[1].n, SkillPlay_MeleeXp(9.0f, 40.0f) * kFightHits, 1e-9) << "a whole fight pays what a sword's does";
+    EXPECT_EQ(ev[0].element, (int)DamageType::Heat);
+    EXPECT_EQ(ev[1].element, (int)DamageType::Heat);
+    SkillState s;
+    for (const SkillXpEvent& e : ev) Skills_Event(s, e.event, e.n);
+    EXPECT_GT(s.xp["arcane"], 0.0);
+    EXPECT_TRUE(SkillPlay_SpellHitEvents(DamageType::Cold, 40.0f, false, "", false, 20.0f, 40.0f, &paid).empty()) << "a healed creature pays no hit twice";
 }
 
 TEST(SkillPlayRanged, HitPaysTheLaunchersSkill) {
@@ -732,5 +796,36 @@ effect dragoon grounded_light_dmg -0.25
     EXPECT_NEAR(hit(true, false), 10.0, 1e-4) << "grounded heavy: unchanged";
     EXPECT_NEAR(hit(false, true), 16.0, 1e-4) << "airborne light: 10 x 1.6";
     EXPECT_NEAR(hit(true, true), 16.0, 1e-4) << "airborne heavy: 10 x 1.6";
+}
+
+TEST(SkillPlayRiposte, OneBladeHitInsideTheWindow) { // (#3362)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const auto to = [](int level) { double t = 0.0; for (int k = 1; k <= level; ++k) t += Skills_XpForLevel(k); return t; };
+    SkillState s;
+    s.xp["blades"] = to(30);
+    s.xp["shields"] = to(29);
+    SurvivalState sv;
+    const auto hit = [&](double sinceParry, const char* item) {
+        sv.riposteParryAt = SimTime() - sinceParry;
+        DamageEvent e;
+        e.amount = 10.0f;
+        e.extraAmount = 4.0f;
+        SkillPlay_ApplyRiposte(s, sv, item, e);
+        EXPECT_FLOAT_EQ(e.extraAmount, e.amount * 0.4f) << "both parts scale together";
+        return e.amount;
+    };
+    EXPECT_FLOAT_EQ(hit(0.0, "weapon_sword"), 10.0f) << "locked at 29 and 30";
+    s.xp["shields"] = to(30);
+    EXPECT_FLOAT_EQ(hit(1.9, "weapon_sword"), 12.5f) << "unlocked at 30 and 30, 1.9 s after the parry";
+    DamageEvent second;
+    second.amount = 10.0f;
+    SkillPlay_ApplyRiposte(s, sv, "weapon_sword", second);
+    EXPECT_FLOAT_EQ(second.amount, 10.0f) << "one hit uses it up";
+    EXPECT_FLOAT_EQ(hit(2.1, "weapon_sword"), 10.0f) << "2.1 s after the parry";
+    EXPECT_FLOAT_EQ(hit(0.5, "weapon_mace"), 10.0f) << "not a blade";
+    DamageEvent blade;
+    blade.amount = 10.0f;
+    SkillPlay_ApplyRiposte(s, sv, "weapon_sword", blade);
+    EXPECT_FLOAT_EQ(blade.amount, 12.5f) << "the mace hit left it for the next blade hit";
 }
 #endif

@@ -8,10 +8,10 @@ sources: ["src/space/traderpanel.cpp:Send", "src/space/trader.cpp:Trader_ApplyTr
 paths: [src/space/traderpanel.cpp, src/space/trader.cpp, src/engine/llm/trader_prompt.cpp, resources/data/trader_stock.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 83a98d1e coordinator-22
+verified: 2026-12-22 e6f03326 coordinator-6
 status: draft
 ---
-**No money or goods move for the player.** The panel (src/space/traderpanel.cpp) calls `Trader_TalkBegin` with null `playerCopper` and `playerItems`. In `Trader_ValidateDeal` and `Trader_ApplyTrade` a sell then skips the coin check: the trader's stock drops, and the player pays and receives nothing. A buy fails with "player items unknown". There is no currency field on `PlayerSession`; adding one changes the save format.
+**No money or goods move for the player.** The panel (src/space/traderpanel.cpp) calls `Trader_TalkBegin` with null `playerCopper` and `playerItems`. `Trader_ApplyTrade` refuses both sides: a sell with "player copper unknown" (#5503), a buy with "player items unknown". `Trader_ValidateDeal` alone still skips the coin check on a null `playerCopper`; the host's `TradeRequest` case (src/space/hostserver.cpp) relies on that. There is no currency field on `PlayerSession`; adding one changes the save format.
 
 **Prompt blocks with no data** (the context builder in src/space/trader.cpp): `them` is the fixed "a customer" (single-player ruling, #3104), and `wants` and `news` are left empty. `Trader_LoadStock` reads only `trader` and `item` lines, so a trader's wants need a new stock-file line kind first.
 

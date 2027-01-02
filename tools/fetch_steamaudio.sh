@@ -7,7 +7,7 @@
 # src/engine/steamaudio.cpp; the headers are vendored in third_party/steamaudio). Re-run cmake afterwards: the build
 # then copies phonon.dll next to game.exe. Without it the game falls back to its own panning (no HRTF).
 # The version is pinned and the download checked by SHA-256 (~181 MB zip; phonon.dll is 53 MB). Apache-2.0
-# (third_party/steamaudio/LICENSE.md, THIRDPARTY.md). Needs: curl, unzip, sha256sum.
+# (third_party/steamaudio/LICENSE.md, THIRDPARTY.md). Needs: curl, unzip (or 7z and cygpath), sha256sum.
 set -euo pipefail
 
 SA_VERSION=4.8.1
@@ -24,9 +24,14 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "downloading steam audio $SA_VERSION ..."
-curl -sSfL -o "$TMP/sa.zip" "$SA_URL"
+curl -sSfL --retry 3 -o "$TMP/sa.zip" "$SA_URL" || exit 75   # 75: the download failed (tools/ci/zip_smoke.sh)
 echo "$SA_SHA256  $TMP/sa.zip" | sha256sum -c -
-unzip -q "$TMP/sa.zip" 'steamaudio/lib/windows-x64/phonon.dll' 'steamaudio/lib/linux-x64/libphonon.so' -d "$TMP/x"
+want=(steamaudio/lib/windows-x64/phonon.dll steamaudio/lib/linux-x64/libphonon.so)
+if command -v unzip > /dev/null; then
+    unzip -q "$TMP/sa.zip" "${want[@]}" -d "$TMP/x"
+else   # Git bash on the hosted Windows runner has no unzip
+    7z x -y -bd -o"$(cygpath -w "$TMP/x")" "$(cygpath -w "$TMP/sa.zip")" "${want[@]}" > /dev/null
+fi
 mkdir -p "$OUT/lib/windows-x64" "$OUT/lib/linux-x64"
 cp "$TMP/x/steamaudio/lib/windows-x64/phonon.dll" "$OUT/lib/windows-x64/"
 cp "$TMP/x/steamaudio/lib/linux-x64/libphonon.so" "$OUT/lib/linux-x64/"

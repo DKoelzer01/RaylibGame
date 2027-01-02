@@ -17,9 +17,9 @@ status: reviewed
 
 **Order inside `Combat_DamageFor`:**
 1. Nothing happens if the target is dead, invulnerable or `amount <= 0`.
-2. Dodge (`Combat4_On`): during dodge invulnerability a hit with `kind != Other` passes.
-3. Parry (`Combat4_On`): `parryable`, not `Other`, facing the source, parry window overlapping `[t - hitWindow, t]`: stopped whole, no stamina; one per tap.
-4. Block: facing and blocking, the shield's share comes off both components and knockback is x0.4; 1.5 stamina per point stopped (scaled by armour load and skills). Too little stamina: guard breaks, hit lands whole.
+2. Dodge (`Combat4_On`): during dodge invulnerability a hit with `kind != Other` passes. A hit the host held for a parry (#3685) is judged later: invulnerable at the strike or at the judging time passes, after the parry check.
+3. Parry (`Combat4_On`): `parryable`, not `Other`, facing the source, parry window overlapping `[t - hitWindow, t]` (`t` is now; for a held hit, the judging time, strike + the round trip capped at 150 ms): stopped whole, no stamina; one per tap.
+4. Block: facing and blocking, the shield's share comes off both components and knockback is x0.4; 1.5 stamina per point stopped (scaled by armour load and skills). Too little stamina: guard breaks, hit lands whole. A held hit also takes a block that was up, facing it, at the strike (`Combat_DefenceNow`); stamina is checked and charged at the judging time.
 5. `Combat1_On`: Energy x2 in water, `Damage_ApplyEvent`, then `Status_Apply(Status_FromHit(..))`.
 6. `Combat3_On`: poise damage (`e.poise`, else total amount x 2.5; a block reduces it).
 7. Health drops; `killed` at 0 (`Survival_Update` handles the death).

@@ -16,16 +16,17 @@ enum class Act : int {
     Use, Insert, Extract, Rotate, Flip, BuildMode,   // E (board, leave), I, O, R, V, G
     Brake, Map, Autopilot, WarpUp, WarpDown,         // X, M, P, '.', ','
     Dock, Transfer, Undock, RollLeft, RollRight,     // K, T, U, Z, C
-    FreeLook, Save, Load,                            // Alt (rocket camera), F5, F9
+    FreeLook, Save, Load,                            // middle mouse (free look), F5, F9
     Prone,                                           // Z on foot: lie down / get up (#578; Z rolls the ship too)
     Inventory, Crafting, Skills,                      // Tab, C, K: the game window and its tabs (#821; C and K fly the rocket too)
     Telescope, PlayerList, Deposit, BlueprintCycle, BlueprintSave, ZoomOut, ZoomIn, // T, J, Q, N, B, -, = (#821: rebindable too)
     OffHandUse,                                       // Q: use the off hand's food or oxygen canister (#822)
     Chat,                                             // Enter: the command line (and chat when joined) (#823)
     DropItem, SwapOffHand,                            // Q, F in the game window: drop from the slot under the mouse (Ctrl: the stack), swap it with the off hand (#862)
-    LockOn,                                           // middle mouse: the soft lock-on on a creature, toggled (#1216)
-    Dodge,                                            // unbound by default (Alt is free look): dodge toward the held direction (#1218)
+    LockOn,                                           // unbound by default: the soft lock-on on a creature, toggled (#1216, #1722)
+    Dodge,                                            // unbound by default (free look is MMB, Alt is AltMod): dodge toward the held direction (#1218)
     ShapePicker,                                          // (#3406) hold Q: the build tool's shape picker panel (build mode)
+    AltMod,                                            // Alt: wheel modifier and rocket free camera, kept when free look moved to MMB (#1722)
     MagicSight,                                       // Y: magic sight: a tap shows or hides it, a hold studies what you look at (#1249; RAYLIBGAME_MAGIC)
     Cast,                                             // \: cast the selected spell, the second key (right click casts while a focus is held, #2596)
     SpellPrev, SpellNext,                             // [ and ]: the held focus's previous / next spell slot (#2596; RAYLIBGAME_MAGIC)
@@ -87,6 +88,7 @@ const char* PlayerInput_ActLabel(Act a);  // what Settings shows ("Move forward"
 bool PlayerInput_ActFromId(const char* id, Act& out);
 const char* PlayerInput_KeyName(int code); // "W", "Left Shift", "Mouse 1", ...
 int PlayerInput_PressedCode();            // a key or mouse button pressed this frame (rebinding), -1 none
+int PlayerInput_FirstCode(bool (*key)(int), bool (*mouse)(int)); // PressedCode over these devices (tests)
 bool PlayerInput_BindingPressed(Act a);   // its key went down this frame, whatever the gameplay input (menus, the game window)
 
 // (#895) A held button that just broke something (a part, a plant felled, a loose stone picked up) is used up: nothing else

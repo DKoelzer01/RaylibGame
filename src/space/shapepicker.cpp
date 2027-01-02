@@ -1,9 +1,11 @@
 // (#3406 slice 1, shape picker chunk 2) The panel's data model: pure session state over plots.h's shape list.
 #include "shapepicker.h"
 #include "plots.h" // kShapes, kShapeCount, PartType, PartName
+#include "shapeinfo.h" // the hover text: dimensions and cost
 #include "imgui.h"
 #include "buildtool.h" // extern BuildToolState& buildTool; int part
 #include "hotbar.h" // kHotbarSlots
+#include "inventory.h"
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
@@ -67,6 +69,10 @@ const char* CatName(Cat c) {
 
 // (#3406) A tile's label: the name of the shape at this kShapes index, not of (PartType)index.
 const char* TileName(int shapeIndex) { return PartName(kShapes[shapeIndex]); }
+
+std::string HoverText(int shapeIndex, int material) {
+    return std::string(TileName(shapeIndex)) + "\nsize (m) " + ShapeInfo::Line(kShapes[shapeIndex], material);
+}
 
 Cat CategoryOf(int shapeIndex) {
     switch (shapeIndex) {
@@ -323,6 +329,36 @@ void Close() {
     pinned = false;
 }
 
+std::vector<CarriedMaterial> CarriedMaterials(const std::unordered_map<std::string, int>& owned) {
+    std::vector<CarriedMaterial> out;
+    std::map<std::string, bool> seen; // one entry per item: stone_brick is several material indices
+    for (int i = 0; i < BuildMaterialCount(); ++i) {
+        const BuildMaterial& m = GetBuildMaterial(i);
+        if (seen[m.item]) continue;
+        seen[m.item] = true;
+        auto it = owned.find(m.item);
+        if (it == owned.end() || it->second <= 0) continue;
+        out.push_back(CarriedMaterial{ m.item, m.name, it->second });
+    }
+    std::sort(out.begin(), out.end(), [](const CarriedMaterial& a, const CarriedMaterial& b) {
+        if (a.count != b.count) return a.count > b.count;
+        return a.name < b.name; // deterministic tie-break
+    });
+    if ((int)out.size() > 5) out.resize(5); // the row holds at most 5
+    return out;
+}
+
+int MaterialIndexForItem(const char* item, int current) {
+    if (!item || !*item) return -1;
+    if (current >= 0 && current < BuildMaterialCount() && std::strcmp(GetBuildMaterial(current).item, item) == 0) return current;
+    return BuildMaterialForItem(item);
+}
+
+void PickMaterial(const char* item) {
+    const int idx = MaterialIndexForItem(item, buildTool.material);
+    if (idx >= 0) buildTool.material = idx;
+}
+
 void Draw() {
     if (!IsOpen()) return;
 
@@ -384,6 +420,7 @@ void Draw() {
                 if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); }
             }
         }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", HoverText(idx, buildTool.material).c_str()); // (#3406 item 5)
         ImGui::SameLine();
         char lbl[32];
         snprintf(lbl, sizeof(lbl), "%s##fav%d", IsFavourite(idx) ? "star on" : "star", idx);
@@ -395,6 +432,25 @@ void Draw() {
             if (ImGui::SmallButton(lbl)) ToggleFavourite(idx);
         }
         if (n % 6 != 5) ImGui::SameLine();
+    }
+    if (vis.size() % 6 != 0) ImGui::NewLine(); // end a partial last row, or the separator below starts beside its last tile
+
+    // (#3406 item 9) the carried build materials: what the player can build with now
+    {
+        const std::vector<CarriedMaterial> carried = CarriedMaterials(inventory.all());
+        if (!carried.empty()) {
+            ImGui::Separator();
+            ImGui::Text("Carrying:");
+            ImGui::SameLine();
+            for (size_t i = 0; i < carried.size(); ++i) {
+                const bool selected = MaterialIndexForItem(carried[i].item.c_str(), buildTool.material) == buildTool.material;
+                const std::string label = carried[i].name + " x" + std::to_string(carried[i].count) + "##mat" + carried[i].item;
+                if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.5f, 0.25f, 1.0f));
+                if (ImGui::SmallButton(label.c_str())) PickMaterial(carried[i].item.c_str());
+                if (selected) ImGui::PopStyleColor();
+                if (i + 1 < carried.size()) ImGui::SameLine();
+            }
+        }
     }
 
     ImGui::End();
@@ -429,6 +485,11 @@ TEST(ShapePickerLogic, TileNameIsTheKShapesEntryName) {
     EXPECT_STRNE(TileName(7), PartName((PartType)7));   // the old bug: raw index cast
     EXPECT_STREQ(TileName(0), "cube");
     EXPECT_STREQ(TileName(10), "post");
+}
+
+TEST(ShapePickerLogic, HoverTextHasNameDimsAndHeldMaterialCost) {
+    EXPECT_EQ(HoverText(0, 0), "cube\nsize (m) 0.5 x 0.5 x 0.5, cost 1 stone_brick");
+    EXPECT_EQ(HoverText(7, 6), "slab\nsize (m) 0.5 x 0.5 x 0.5, cost 1 oak_planks"); // 6 = oak planks
 }
 
 TEST(ShapePickerLogic, SearchIsACaseInsensitiveWordPrefix) {
@@ -654,5 +715,71 @@ TEST(ShapePickerHotbarShape, ApplySetsTheBoundShapeOnly) {
     ApplySlotShape(2);
     EXPECT_EQ(buildTool.part, (int)PartType::Slab);
     Reset();
+}
+
+TEST(ShapePickerMaterials, SortsByCountDescThenNameAsc) {
+    std::unordered_map<std::string, int> owned = {{"iron_plate",10},{"glass",7},{"maple_planks",5},{"oak_planks",5}};
+    auto result = CarriedMaterials(owned);
+    ASSERT_EQ(result.size(), 4u);
+    EXPECT_EQ(result[0].item, "iron_plate");
+    EXPECT_EQ(result[0].name, "Iron");
+    EXPECT_EQ(result[0].count, 10);
+    EXPECT_EQ(result[1].item, "glass");
+    EXPECT_EQ(result[1].name, "Glass");
+    EXPECT_EQ(result[1].count, 7);
+    EXPECT_EQ(result[2].item, "maple_planks");
+    EXPECT_EQ(result[2].name, "Maple");
+    EXPECT_EQ(result[2].count, 5);
+    EXPECT_EQ(result[3].item, "oak_planks");
+    EXPECT_EQ(result[3].name, "Oak");
+    EXPECT_EQ(result[3].count, 5);
+}
+
+TEST(ShapePickerMaterials, DedupesSharedItemsAndSkipsZeroOrUnknown) {
+    std::unordered_map<std::string, int> owned = {{"stone_brick",4},{"zzz_not_a_material",9},{"glass",0}};
+    auto result = CarriedMaterials(owned);
+    ASSERT_EQ(result.size(), 1u);
+    EXPECT_EQ(result[0].item, "stone_brick");
+    EXPECT_EQ(result[0].name, "Stone brick");
+    EXPECT_EQ(result[0].count, 4);
+    std::unordered_map<std::string, int> empty;
+    EXPECT_TRUE(CarriedMaterials(empty).empty());
+}
+
+TEST(ShapePickerMaterials, CapsAtFiveEntries) {
+    std::unordered_map<std::string, int> owned = {
+        {"stone_brick",1},{"iron_plate",1},{"glass",1},
+        {"oak_planks",1},{"birch_planks",1},{"maple_planks",1},{"pine_planks",1}
+    };
+    auto result = CarriedMaterials(owned);
+    ASSERT_EQ(result.size(), 5u);
+    for (const auto& cm : result) EXPECT_EQ(cm.count, 1);
+    EXPECT_EQ(result[0].name, "Birch");
+    EXPECT_EQ(result[1].name, "Glass");
+    EXPECT_EQ(result[2].name, "Iron");
+    EXPECT_EQ(result[3].name, "Maple");
+    EXPECT_EQ(result[4].name, "Oak");
+}
+
+TEST(ShapePickerMaterials, MaterialIndexForItemKeepsCurrentForSharedItem) {
+    EXPECT_EQ(MaterialIndexForItem("stone_brick", 4), 4); // shared item: keep current slot
+    EXPECT_EQ(MaterialIndexForItem("brick", 40), 40); // second brick slot kept
+    EXPECT_EQ(MaterialIndexForItem("stone_brick", 2), 0); // other item: first stone_brick slot
+    EXPECT_EQ(MaterialIndexForItem("brick", 0), 16); // first brick slot
+    EXPECT_EQ(MaterialIndexForItem("glass", 99), 3); // out-of-range current
+    EXPECT_EQ(MaterialIndexForItem("glass", -1), 3);
+    EXPECT_EQ(MaterialIndexForItem("no_such_item", 0), -1);
+    EXPECT_EQ(MaterialIndexForItem(nullptr, 0), -1);
+}
+
+TEST(ShapePickerMaterials, PickMaterialSetsBuildToolMaterial) {
+    buildTool.material = 2; // iron_plate
+    PickMaterial("stone_brick");
+    EXPECT_EQ(buildTool.material, 0);
+    buildTool.material = 4; // a stone_brick slot
+    PickMaterial("stone_brick");
+    EXPECT_EQ(buildTool.material, 4); // kept
+    PickMaterial("no_such_item");
+    EXPECT_EQ(buildTool.material, 4); // unknown: unchanged
 }
 #endif

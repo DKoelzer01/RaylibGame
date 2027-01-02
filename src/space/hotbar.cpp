@@ -18,6 +18,7 @@
 #include "plots.h"
 #include "survival.h"
 #include "audio.h"
+#include "uicues.h"
 #include "terraintool.h"
 #include "tools.h"
 #include "animals.h"
@@ -69,6 +70,7 @@ namespace {
         { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) { if (step) *step = vs; return vt; } } // (#1427 L7a) a machine variant
         if (id == "steel_anvil") { if (step) *step = 1; return PartType::Anvil; } // (#5043) the anvil's variants: in no machine_tiers family, so exact items (step = the forge's anvil tier - 1)
         if (id == "tungsten_steel_anvil") { if (step) *step = 2; return PartType::Anvil; }
+        { PartType it; int m = 0; if (MetalPart_ItemType(id, it, m)) { if (step) *step = m; return it; } } // (#5636) iron: material 1, steel 2
         for (int t = 0; t < (int)PartType::Count; ++t)
             if (IsShape((PartType)t)) continue; else
             if (id == PartCostItem((PartType)t)) return (PartType)t;
@@ -244,13 +246,15 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
     if (!terrainTool.heldTool.empty() && inventory.held(terrainTool.heldTool) <= 0) terrainTool.heldTool.clear();
     // (New tools land in an empty slot by themselves: Inventory::addAmount, #209.)
     if (in.enabled) {
+        const int before = H().selected;
         const int k = in.slot;
         if (k >= 0) Select(k, piloting);
         // The mouse wheel scrolls the hotbar (#227): down = the next slot, as most games do. With Ctrl or Alt held it is the
         // mode's own action (build shape, terraform brush); the telescope keeps it for its zoom.
         const float wheel = in.wheel;
-        const bool mod = in.down(Act::Down) || in.down(Act::FreeLook); // Ctrl or Alt
+        const bool mod = in.down(Act::Down) || in.down(Act::FreeLook) || in.down(Act::AltMod); // Ctrl, free look or Alt
         if (wheel != 0.0f && !mod && !piloting && !telescope.active && !BeltTool_Dragging()) Select((H().selected + (wheel < 0.0f ? 1 : kHotbarSlots - 1)) % kHotbarSlots, piloting);
+        if (H().selected != before) UiCue_Play(UiCue::Hotbar); // (#5256) the player's own choice only
     }
     // Food or feed really in hand (not just selected: the last one eaten or fed leaves bare hands): RMB
     // never places terrain with it (#201). Derived each frame so it cannot go stale.
@@ -417,13 +421,13 @@ bool Hotbar_PlantSapling() {
     if (!TerrainTool_LastHit(body, local, n) || !body) { GameUI_Toast("Aim at the ground to plant the sapling"); return false; }
     if (gSaplingRequest) { // joined (#5305): the server plants from the inventory it keeps; the record and any refusal come back
         gSaplingRequest(*body, local);
-        Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+        Audio_Play(Sfx::PlantSeed, 0.4f, 0.7f);
         return true;
     }
     std::string why;
     if (!TerrainTool_PlantSaplingFor(inventory, *body, local, &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.3f); return false; }
     GameUI_Toast("Planted a sapling");
-    Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+    Audio_Play(Sfx::PlantSeed, 0.4f, 0.7f);
     return true;
 }
 
@@ -437,6 +441,40 @@ TEST(Hotbar, TheSteelAnvilItemsPlaceAnAnvilOfTheirStep) { // (#5043)
     EXPECT_EQ(PartForItem("tungsten_steel_anvil", &step), PartType::Anvil); EXPECT_EQ(step, 2);
     EXPECT_EQ(PartForItem("anvil", &step), PartType::Anvil); EXPECT_EQ(step, 0);
     EXPECT_STREQ(PartItem(Part{ PartType::Anvil, { 0, 0, 0 }, 0, 2 }), "tungsten_steel_anvil") << "it refunds its own item";
+}
+
+TEST(ModeSwitch, PartHasModeSwitchCoversAssemblerAndAnvil) { // (#5678)
+    EXPECT_TRUE(PartHasModeSwitch(PartType::LvAssembler));
+    EXPECT_TRUE(PartHasModeSwitch(PartType::Anvil));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::Chest));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::Generator));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::Campfire));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::SteamAssembler));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::Furnace));
+}
+
+TEST(Hotbar, TheMetalRotationItemsPlaceTheirPart) { // (#5636, #5966)
+    struct Metal { const char* id; PartType type; uint8_t material; };
+    const Metal parts[] = { { "iron_shaft", PartType::Shaft, 1 }, { "iron_cogwheel", PartType::Cogwheel, 1 },
+                            { "iron_large_cogwheel", PartType::LargeCogwheel, 1 }, { "iron_gearbox", PartType::Gearbox, 1 },
+                            { "steel_shaft", PartType::Shaft, 2 }, { "steel_cogwheel", PartType::Cogwheel, 2 },
+                            { "steel_large_cogwheel", PartType::LargeCogwheel, 2 }, { "steel_gearbox", PartType::Gearbox, 2 } };
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    for (const auto& [id, type, material] : parts) {
+        int step = -1;
+        EXPECT_EQ(PartForItem(id, &step), type) << id;
+        EXPECT_EQ(step, material) << id;
+        EXPECT_STREQ(PartItem(Part{ type, { 0, 0, 0 }, 0, material }), id) << "it refunds its own item";
+        ASSERT_NE(db.find(id), nullptr) << id;
+        EXPECT_EQ(db.find(id)->kind, ItemKind::Block) << id;
+        int recipes = 0;
+        for (const Recipe& r : db.recipes()) recipes += r.output == id;
+        EXPECT_EQ(recipes, 1) << id;
+    }
+    int step = -1;
+    EXPECT_EQ(PartForItem("shaft", &step), PartType::Shaft);
+    EXPECT_EQ(step, 0);
 }
 
 TEST(Hotbar, HiddenByItsSetting) {
@@ -533,6 +571,20 @@ TEST(Hotbar, TheTubeItemArmsTheBeltToolTubeMode) {
 }
 
 // (#3997) no hotbar scroll on the wheel click that lifts a belt drag's end.
+TEST(Hotbar, AltModWheelDoesNotScrollHotbar) { // (#1722) AltMod keeps Alt's wheel-modifier role after free look moved to MMB
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Hotbar_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    Hotbar_Update(world, PlayerInput::None(), false); // (first call resets the bindings)
+    PlayerInput in; in.enabled = true; in.wheel = 1.0f; in.hold(Act::AltMod);
+    const int before = H().selected;
+    Hotbar_Update(world, in, false);
+    EXPECT_EQ(H().selected, before) << "AltMod held: wheel is the mode's action, not a hotbar scroll";
+    inventory.clear();
+    Hotbar_Reset();
+}
+
 TEST(Hotbar, WheelDoesNotScrollTheHotbarDuringABeltDrag) {
     UnitTest::EnsureItemDB();
     inventory.clear();

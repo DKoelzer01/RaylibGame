@@ -1,6 +1,8 @@
 #include "cliflags.h"
 
+#include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 namespace {
     // A new flag goes here too (the CliFlags.ListsEveryParsedFlag test reads the parsers' sources).
@@ -12,7 +14,7 @@ namespace {
         "--bench-height", "--bench-inventory-fps", "--bench-pitch", "--bench-pond", "--bench-stand", "--bench-toward",
         "--bench-turn", "--bench-unfocus", "--bench-uphill", "--bench-walk", "--bench-window", "--bodies", "--bots",
         "--cache-verts", "--cam", "--cave-islands", "--cave-mouths", "--cave-stats", "--cave-wet-stats", "--component-costs",
-        "--count", "--crack-check", "--dam-divert-full", "--day", "--death-drops", "--dig-lod-flush", "--dump-system",
+        "--check-shaders", "--count", "--crack-check", "--dam-divert-full", "--day", "--death-drops", "--dig-lod-flush", "--dump-system",
         "--first", "--fixed-dt", "--force-showers", "--fps", "--frames", "--fullscreen", "--gif", "--grass-dist", "--gym",
         "--gym-bot-level", "--gym-creature", "--gym-cunning", "--gym-difficulty", "--gym-eval", "--gym-fights",
         "--gym-force-move", "--gym-grid", "--gym-group", "--gym-kit-on-roster", "--gym-kits", "--gym-knobs", "--gym-legacy",
@@ -48,7 +50,7 @@ namespace {
         "--test-flow-meter", "--test-flow-sea", "--test-flow-shade", "--test-fluid-load", "--test-fluid-settle",
         "--test-fly", "--test-flycam", "--test-flyfollow", "--test-foundation", "--test-gamemode", "--test-gravity",
         "--test-headless", "--test-heat", "--test-hole", "--test-host", "--test-hotbar", "--test-hover", "--test-hunger",
-        "--test-idle-drift", "--test-interest", "--test-inv-cursor", "--test-inventory", "--test-join",
+        "--test-contraption", "--test-idle-drift", "--test-interest", "--test-inv-cursor", "--test-inventory", "--test-join",
         "--test-joined-items", "--test-lamps", "--test-leak", "--test-leak-parts", "--test-ledge", "--test-load-hold",
         "--test-machines", "--test-machine-stack", "--test-mantle", "--test-map", "--test-materials", "--test-menus",
         "--test-meteor", "--test-mine", "--test-moon", "--test-mp-bots", "--test-mp-menu", "--test-net",
@@ -77,6 +79,16 @@ namespace {
     }
     // Their value is any text, so it may start with "--".
     bool TakesFreeText(const char* a) { return !strcmp(a, "--name") || !strcmp(a, "--join-password") || !strcmp(a, "--host-password"); }
+    // --test-* flags that run without --bench (early exits in main, or self-tests that print and return); every
+    // other --test-* runs only inside a bench world, so without --bench it sat at the title menu until timeout (#5374).
+    bool TestNeedsBench(const char* a) {
+        if (strncmp(a, "--test-", 7) != 0) return false;
+        for (const char* f : { "--test-netproto", "--test-claims", "--test-surface-velocity", "--test-net-guard",
+                               "--test-server-admin", "--test-net-interest", "--test-crash", "--test-machine-stack",
+                               "--test-saves", "--test-team-quests", "--test-compute", "--test-heat" })
+            if (!strcmp(a, f)) return false;
+        return true;
+    }
 }
 
 const char* CliFlags_FirstUnknown(int argc, const char* const* argv) {
@@ -112,6 +124,17 @@ int CliFlags_Check(int argc, const char* const* argv) {
     if (CliFlags_WantsHelp(argc, argv)) { CliFlags_PrintHelp(stdout); return 0; }
     if (const char* bad = CliFlags_FirstUnknown(argc, argv)) {
         fprintf(stderr, "unknown flag: %s (--help lists the flags)\n", bad);
+        return 2;
+    }
+    const char* need = nullptr;
+    double benchSeconds = 0.0;
+    for (int i = 1; i < argc; ++i) {
+        if (TakesFreeText(argv[i])) { ++i; continue; }
+        if (!strcmp(argv[i], "--bench")) benchSeconds = (i + 1 < argc) ? atof(argv[i + 1]) : 10.0; // as main.cpp parses it
+        else if (!need && TestNeedsBench(argv[i])) need = argv[i];
+    }
+    if (need && benchSeconds <= 0.0) {
+        fprintf(stderr, "%s needs --bench (e.g. --bench 3 %s)\n", need, need);
         return 2;
     }
     return -1;
@@ -155,6 +178,23 @@ TEST(CliFlags, ExitCodes) {
     EXPECT_EQ(Check({ "--nope" }), 2);
     EXPECT_EQ(Check({ "--help" }), 0);
     EXPECT_EQ(Check({ "-h" }), 0);
+}
+
+TEST(CliFlags, BenchRequiredForWorldTests) {
+    EXPECT_EQ(Check({ "--test-progression" }), 2);
+    EXPECT_EQ(Check({ "--test-progression", "full" }), 2);
+    EXPECT_EQ(Check({ "--test-progression", "--bench", "0" }), 2);
+    EXPECT_EQ(Check({ "--test-netproto", "--test-progression" }), 2);
+    EXPECT_EQ(Check({ "--test-progression", "--bench", "3" }), -1);
+    EXPECT_EQ(Check({ "--bench", "3", "--test-progression" }), -1);
+    EXPECT_EQ(Check({ "--test-progression", "--bench" }), -1);
+    EXPECT_EQ(Check({ "--test-netproto" }), -1);
+    EXPECT_EQ(Check({ "--test-crash", "segv" }), -1);
+    EXPECT_EQ(Check({ "--test-machine-stack" }), -1);
+    EXPECT_EQ(Check({ "--test-saves" }), -1);
+    EXPECT_EQ(Check({ "--test-team-quests" }), -1);
+    EXPECT_EQ(Check({ "--test-compute" }), -1);
+    EXPECT_EQ(Check({ "--test-heat" }), -1);
 }
 
 TEST(CliFlags, ListsEveryParsedFlag) { // run from the repo root

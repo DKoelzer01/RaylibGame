@@ -39,6 +39,7 @@ bool warm = false;
 std::vector<double> joinMs, rtts, rejoinMs;
 int sessionsKept = 0, rejoins = 0, onlineChecks = 0, onlineOk = 0;
 float watchWorst = 0.0f; std::vector<DVec3> watchLast; std::vector<bool> watchSeen; // bot1 watching the others: speed / scripted speed
+long long walkTicks = -1; double walkDropped = 0.0, walkStartDropped = 0.0, walkWall = 0.0, walkStartWall = 0.0; long long walkStartTick = 0;
 float ScriptSpeed(size_t k) { return k % 3 == 1 ? 12.0f : 6.0f; } // m/s: walkSpeed 6, sprint x2 (crouching is slower)
 FILE* csv = nullptr; int csvBot = 0; // RAYLIBGAME_MP_CSV_BOT=N: trace bot N (1-based) instead of bot1
 const int kRounds = 3;
@@ -70,6 +71,30 @@ double GapLimit(size_t k);
 // #339: each bot's estimate of the server's world time (pong + half the round trip) against the clock (one clock here).
 const double kClockTolerance = 0.1; // s: jitter and the round trip's asymmetry
 double ClockWorst() { double w = 0.0; for (const Bot& b : bots) w = std::max(w, b.c.worstClockError); return w; }
+struct BotCheck { std::string name; bool synced; int states; double worstError; int corrections; double serverGap; double gapLimit; bool checkGap; };
+std::vector<std::string> MovedFailures(const std::vector<BotCheck>& checks, float watchWorst, double clockWorst) {
+    std::vector<std::string> failures;
+    char buf[256];
+    for (const BotCheck& c : checks) {
+        if (!c.synced) { std::snprintf(buf, sizeof buf, "bench: mp-bots: FAIL %s: not synced", c.name.c_str()); failures.push_back(buf); }
+        if (c.states < 80) { std::snprintf(buf, sizeof buf, "bench: mp-bots: FAIL %s: states %d, limit >= 80", c.name.c_str(), c.states); failures.push_back(buf); }
+        if (c.worstError >= 0.5) { std::snprintf(buf, sizeof buf, "bench: mp-bots: FAIL %s: worst error %.3f m, limit < 0.500 m", c.name.c_str(), c.worstError); failures.push_back(buf); }
+        if (c.corrections * 10 > c.states) { std::snprintf(buf, sizeof buf, "bench: mp-bots: FAIL %s: corrections %d of %d states, limit at most 1 in 10", c.name.c_str(), c.corrections, c.states); failures.push_back(buf); }
+        if (c.checkGap && c.serverGap < 0.0) { std::snprintf(buf, sizeof buf, "bench: mp-bots: FAIL %s: server gap not measured", c.name.c_str()); failures.push_back(buf); }
+        if (c.checkGap && c.serverGap > c.gapLimit) { std::snprintf(buf, sizeof buf, "bench: mp-bots: FAIL %s: server gap %.2f m, limit <= %.2f m", c.name.c_str(), c.serverGap, c.gapLimit); failures.push_back(buf); }
+    }
+    if (watchWorst >= 2.0f) { std::snprintf(buf, sizeof buf, "bench: mp-bots: FAIL watch: worst %.2f x scripted speed, limit < 2.00 x", (double)watchWorst); failures.push_back(buf); }
+    if (clockWorst >= kClockTolerance) { std::snprintf(buf, sizeof buf, "bench: mp-bots: FAIL clock: worst %.1f ms, limit < 100.0 ms", clockWorst * 1000.0); failures.push_back(buf); }
+    return failures;
+}
+std::vector<BotCheck> BotChecks() {
+    std::vector<BotCheck> checks;
+    for (size_t k = 0; k < bots.size(); ++k) {
+        const Bot& b = bots[k];
+        checks.push_back(BotCheck{b.name, b.synced, b.c.states, b.c.worstError, b.c.corrections, b.serverGap, GapLimit(k), extAddr.empty()});
+    }
+    return checks;
+}
 void Finish(const char* why, bool movedOk, bool pass) {
     const NetConditions nc = Net_GetConditions();
     const NetLinkStats ls = Net_GetLinkStats();
@@ -81,6 +106,8 @@ void Finish(const char* why, bool movedOk, bool pass) {
     for (const Bot& b : bots)
         printf("bench: mp-bots: %s (session %u): %d own states, prediction off by %.3f m at worst (%.3f last), %d corrections; %.2f m from the server at the end (limit %.2f m)\n",
                b.name.c_str(), b.session, b.c.states, b.c.worstError, b.c.lastError, b.c.corrections, b.serverGap, GapLimit(&b - bots.data()));
+    for (const std::string& line : MovedFailures(BotChecks(), watchWorst, ClockWorst())) printf("%s\n", line.c_str());
+    if (walkTicks >= 0) printf("bench: mp-bots: walk window: %lld sim ticks (%.2f s of sim time, %.2f s wall), %.3f s dropped by the 6-step cap\n", walkTicks, (double)walkTicks / 60.0, walkWall, walkDropped);
     printf("bench: mp-bots: %zu bots joined %zu; moved ok %d (bot1 saw the others move at most %.2f x their scripted speed); world clock estimate off by %.0f ms at worst (#339); churn %d of %d rounds: %d rejoins kept their session %d, "
            "online count right %d of %d; %s after %.1f s -> %s\n",
            bots.size(), joinMs.size(), (int)movedOk, watchWorst, ClockWorst() * 1000.0, churnRound, kRounds, rejoins, sessionsKept, onlineOk, onlineChecks, why, GetTime() - t0, pass ? "PASS" : "FAIL");
@@ -90,13 +117,7 @@ void Finish(const char* why, bool movedOk, bool pass) {
 }
 // The predicted player runs ahead of the server's by about its speed x the round trip (its inputs are still on the way).
 double GapLimit(size_t k) { const double rtt = std::max(0.0, Pct(rtts, 0.95)) / 1000.0; return ScriptSpeed(k) * rtt + 0.5; }
-bool MovedOk() {
-    for (size_t k = 0; k < bots.size(); ++k) {
-        const Bot& b = bots[k];
-        if (!b.synced || b.c.states < 80 || b.c.worstError >= 0.5 || b.c.corrections * 10 > b.c.states || (extAddr.empty() && (b.serverGap < 0.0 || b.serverGap > GapLimit(k)))) return false;
-    }
-    return watchWorst < 2.0f && ClockWorst() < kClockTolerance;
-}
+bool MovedOk() { return MovedFailures(BotChecks(), watchWorst, ClockWorst()).empty(); }
 }
 
 // The soak (#348): N bots walked `secs` against a server in another process. Each must still be connected; the client
@@ -131,7 +152,7 @@ void FinishSoak(double secs) {
 bool MpBots_Active() { return phase >= 0; }
 
 void MpBots_Start(int count, uint16_t p, const std::string& address, double soak) {
-    extAddr = address; soakSeconds = soak;
+    extAddr = address; soakSeconds = soak; walkTicks = -1;
     port = p;
     bots.clear();
     bots.resize((size_t)std::max(1, count));
@@ -179,7 +200,7 @@ bool MpBots_Update(Scene& world) {
                 }
             ready = ready && b.synced;
         }
-        if (ready) { phase = 2; phaseT = now; stepped = SimTick(); }
+        if (ready) { phase = 2; phaseT = now; stepped = SimTick(); walkStartTick = SimTick(); walkStartDropped = gSimDropped; walkStartWall = now; }
         else if (now - connectT > 30.0) { Finish("joins or first states timed out", false, false); return true; }
         break;
     }
@@ -213,6 +234,7 @@ bool MpBots_Update(Scene& world) {
                 uint64_t sb = 0; DVec3 sl{};
                 if (extAddr.empty() && Host_PlayerLocal(world, b.c.welcome.session, sb, sl) && b.self->nearest) b.serverGap = (b.self->nearest->toLocalD(b.self->position) - sl).length();
             }
+            walkTicks = SimTick() - walkStartTick; walkDropped = gSimDropped - walkStartDropped; walkWall = now - walkStartWall;
             phase = 3; phaseT = now;
         }
         break;
@@ -226,8 +248,8 @@ bool MpBots_Update(Scene& world) {
         if (Host_OnlinePlayers() == (int)bots.size() - gone || now - phaseT > 20.0) {
             ++onlineChecks; onlineOk += Host_OnlinePlayers() == (int)bots.size() - gone ? 1 : 0;
             for (Bot& b : bots) if (b.gone) {
-                const int st = b.c.states, co = b.c.corrections; const double we = b.c.worstError, le = b.c.lastError, wc = b.c.worstClockError, rf = b.c.rttFloor; // keep the walk's numbers for the report
-                b.c = NetClient{}; b.c.states = st; b.c.corrections = co; b.c.worstError = we; b.c.lastError = le; b.c.worstClockError = wc; b.c.rttFloor = rf;
+                const int st = b.c.states, co = b.c.corrections; const double we = b.c.worstError, le = b.c.lastError, wc = b.c.worstClockError; const NetClockFilter cf = b.c.clockFilter; // keep the walk's numbers for the report
+                b.c = NetClient{}; b.c.states = st; b.c.corrections = co; b.c.worstError = we; b.c.lastError = le; b.c.worstClockError = wc; b.c.clockFilter = cf;
                 b.lastPongs = 0; NetClient_Connect(b.c, Addr(), b.name); b.gone = false; b.joinMs = -2.0;
             }
             phase = 5; phaseT = now;
@@ -254,3 +276,51 @@ bool MpBots_Update(Scene& world) {
     }
     return false;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+namespace {
+BotCheck GoodBot() { return BotCheck{"bot1", true, 100, 0.1, 1, 0.2, 2.0, true}; }
+bool HasLine(const std::vector<std::string>& lines, const std::string& needle) {
+    for (const std::string& line : lines) if (line.find(needle) != std::string::npos) return true;
+    return false;
+}
+} // namespace
+TEST(MpBotsMoved, AllPassWhenEveryCheckHolds) {
+    EXPECT_TRUE(MovedFailures({GoodBot()}, 1.0f, 0.05).empty());
+    BotCheck boundary = GoodBot();
+    boundary.states = 80; boundary.worstError = 0.499; boundary.corrections = 8;
+    EXPECT_TRUE(MovedFailures({boundary}, 1.0f, 0.05).empty());
+}
+TEST(MpBotsMoved, PerBotFailuresNamedWithValueAndLimit) {
+    BotCheck bad = GoodBot();
+    bad.synced = false; bad.states = 79; bad.worstError = 0.5; bad.corrections = 9; bad.serverGap = 9.0; bad.gapLimit = 2.0;
+    const std::vector<std::string> lines = MovedFailures({bad}, 1.0f, 0.05);
+    ASSERT_EQ(lines.size(), 5u);
+    EXPECT_TRUE(HasLine(lines, "not synced"));
+    EXPECT_TRUE(HasLine(lines, "states 79, limit >= 80"));
+    EXPECT_TRUE(HasLine(lines, "worst error 0.500 m"));
+    EXPECT_TRUE(HasLine(lines, "corrections 9 of 79 states"));
+    EXPECT_TRUE(HasLine(lines, "server gap 9.00 m, limit <= 2.00 m"));
+    BotCheck corr = GoodBot();
+    corr.states = 80; corr.corrections = 9;
+    EXPECT_TRUE(HasLine(MovedFailures({corr}, 1.0f, 0.05), "corrections 9 of 80 states"));
+    BotCheck noGap = GoodBot();
+    noGap.checkGap = false; noGap.serverGap = -1.0;
+    EXPECT_TRUE(MovedFailures({noGap}, 1.0f, 0.05).empty());
+}
+TEST(MpBotsMoved, UnmeasuredServerGapNamedNotMeasured) {
+    BotCheck unmeasured = GoodBot();
+    unmeasured.serverGap = -1.0;
+    const std::vector<std::string> lines = MovedFailures({unmeasured}, 1.0f, 0.05);
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_TRUE(HasLine(lines, "server gap not measured"));
+    EXPECT_FALSE(HasLine(lines, "-1.00"));
+}
+TEST(MpBotsMoved, GlobalFailuresNamed) {
+    const std::vector<std::string> lines = MovedFailures({GoodBot()}, 2.0f, 0.1);
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_TRUE(HasLine(lines, "watch: worst 2.00 x"));
+    EXPECT_TRUE(HasLine(lines, "clock: worst 100.0 ms"));
+}
+#endif

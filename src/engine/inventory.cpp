@@ -1,4 +1,5 @@
 #include "inventory.h"
+#include "itemdata.h"
 #include "terrainmaterial.h"
 #include "composed.h"
 #include "forms.h"
@@ -8,6 +9,7 @@
 #include "plots.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -161,11 +163,13 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
 
     std::ifstream recipes(recipesPath);
     if (!recipes) { LOG_ERROR("Items", "Cannot open %s\n", recipesPath); return false; }
+    int lineNo = 0;
     while (std::getline(recipes, line)) {
+        ++lineNo;
         line = Trim(line);
         if (line.empty() || line[0] == '#') continue;
         const size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
+        if (eq == std::string::npos) { LOG_WARN("Items", "%s:%d: recipe line without '=' dropped: '%s'\n", recipesPath, lineNo, line.c_str()); rejectedList.push_back(line); continue; }
         Recipe r;
         std::istringstream out(line.substr(0, eq));
         out >> r.output >> r.outputCount >> r.variant; // (#1614) "lv_motor 1 blueprint_lv_motor = ...": a cheaper variant, known with its blueprint
@@ -178,7 +182,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str()); rejectedList.push_back(line); }
+        else { LOG_WARN("Items", "%s:%d: recipe dropped, unknown item in '%s'\n", recipesPath, lineNo, line.c_str()); rejectedList.push_back(line); }
     }
     // (#1614) The form table's hand recipes (forms.txt): every metal's plates, rods, wire, gears, screws and springs by hand,
     // where recipes.txt has no recipe for that output
@@ -192,6 +196,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
             bool valid = true;
             for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
             if (valid) { recipeList.push_back(r); made.insert(r.output); }
+            else LOG_WARN("Items", "forms.txt:%d: hand form recipe for '%s' dropped: unknown input item\n", f.line, f.output.c_str());
         }
     }
     // Placeable parts (machines, conveyors, cables, rocket parts) are blocks: stacks of 256. Not the parts only the world
@@ -272,6 +277,22 @@ void Inventory::addFractional(const std::string& id, float amount) {
     if (hundredths >= 1.0) { p -= (float)(hundredths / 100.0); addAmount(id, hundredths / 100.0); }
 }
 
+double PickupFilter::allowed(const std::string& id, double held, double amount) const {
+    const auto it = keepUpTo.find(id);
+    if (it == keepUpTo.end()) return amount;
+    return std::clamp((double)it->second - held, 0.0, std::max(0.0, amount));
+}
+
+double Inventory::pickUpFractional(const std::string& id, float amount) {
+    if (amount <= 0.0f) return 0.0;
+    if (!pickup.keepUpTo.count(id)) { addFractional(id, amount); return amount; }
+    const auto it = partial.find(id); // the remainder still waiting counts toward N
+    const double room = pickup.allowed(id, carried(id) + (it == partial.end() ? 0.0f : it->second), amount);
+    if (room <= 0.0) return 0.0;
+    addFractional(id, room < amount ? (float)(room + 1e-6) : amount); // (the nudge: N is reached despite float remainders)
+    return room;
+}
+
 ItemGlow Item_GlowOf(const std::string& id, float heat) {
     // Constant glows (radioactive materials, #580): resources/data/item_glow.txt "id | r,g,b | strength", read once.
     static std::unordered_map<std::string, ItemGlow> table;
@@ -318,12 +339,76 @@ void Inventory::cool(float dt) {
     for (InvSlot& s : slots) if (s.heat > 0.0f) s.heat = std::max(0.0f, s.heat - dt / kCoolSeconds);
 }
 
-void Inventory::spoil(int64_t dtTicks) { // (#3802)
+bool SpoilStack(InvSlot& s, int64_t dtTicks) { // (#3802)
     const double rate = gSpoilRateScale ? gSpoilRateScale() : 1.0; // (#3802) ward hook
+    if (rate <= 0.0 || s.empty() || s.freshLeft < 0) return false;
+    if (rate < 1.0) dtTicks = (int64_t)(dtTicks * rate);
+    if ((s.freshLeft -= dtTicks) > 0) return false;
+    s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f;
+    return true;
+}
+
+void Inventory::spoil(int64_t dtTicks) { // (#3802)
+    for (InvSlot& s : slots) SpoilStack(s, dtTicks);
+    if (!packs) return; // open packs age like the grid; closed packs do not
+    uint32_t open[kActivePacks];
+    const double rate = gSpoilRateScale ? gSpoilRateScale() : 1.0; // (#3802) ward hook, as SpoilStack
     if (rate <= 0.0) return;
     if (rate < 1.0) dtTicks = (int64_t)(dtTicks * rate);
-    for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
-        if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
+    for (int k = 0; k < openPacks(open); ++k)
+        for (PackCell& cell : packs->packs.at(open[k]).cells)
+            if (!cell.id.empty() && cell.freshLeft >= 0 && (cell.freshLeft -= dtTicks) <= 0) { cell.id = "rot"; cell.freshLeft = -1; }
+}
+
+void Inventory::ageMirror(int64_t dtTicks) { // (#3906)
+    for (InvSlot& s : slots) if (s.freshLeft > 0) s.freshLeft = std::max<int64_t>(1, s.freshLeft - dtTicks);
+    if (!packs) return; // open packs mirror the grid, floored at 1 and never rotting
+    uint32_t open[kActivePacks];
+    for (int k = 0; k < openPacks(open); ++k)
+        for (PackCell& cell : packs->packs.at(open[k]).cells)
+            if (cell.freshLeft > 0) cell.freshLeft = std::max<int64_t>(1, cell.freshLeft - dtTicks);
+}
+
+int64_t Inventory::freshOf(const std::string& id) const { // (#3906)
+    int64_t centi = 0, fresh = -1;
+    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && s.id == id && s.freshLeft >= 0) { fresh = MixFresh(centi, fresh, s.centi, s.freshLeft); centi += s.centi; }
+    return fresh;
+}
+
+int64_t Inventory::freshOfAmount(const std::string& id, double amount) const { // (#6748) removeAmount's take order, no mutation
+    const int64_t want = ToCenti(amount);
+    if (want <= 0) return -1;
+    int64_t left = want, centi = 0, fresh = -1;
+    auto takeFrom = [&](const InvSlot& s) {
+        if (left <= 0 || s.empty() || s.hasData() || !ItemMatches(id, s.id)) return;
+        const int64_t take = std::min(left, s.centi);
+        if (s.freshLeft >= 0) { fresh = MixFresh(centi, fresh, take, s.freshLeft); centi += take; }
+        left -= take;
+    };
+    if (preferred >= 0 && preferred < kSlots) takeFrom(slots[preferred]);
+    for (int i = kGrid - 1; i >= 0 && left > 0; --i) if (i != preferred) takeFrom(slots[i]);
+    for (int i = kSlots - 1; i >= kGrid && left > 0; --i) if (i != preferred) takeFrom(slots[i]);
+    if (packs && left > 0) {
+        uint32_t open[kActivePacks];
+        const int count = openPacks(open);
+        for (int k = 0; k < count && left > 0; ++k) {
+            std::vector<PackCell>& cells = packs->packs.at(open[k]).cells;
+            for (int i = (int)cells.size() - 1; i >= 0 && left > 0; --i) {
+                const PackCell& cell = cells[i];
+                if (cell.id.empty() || !ItemMatches(id, cell.id)) continue;
+                const int64_t take = std::min(left, cell.centi);
+                if (cell.freshLeft >= 0) { fresh = MixFresh(centi, fresh, take, cell.freshLeft); centi += take; }
+                left -= take;
+            }
+        }
+    }
+    takeFrom(slots[kOffHand]);
+    return left > 0 ? -1 : fresh; // (not fully held: removeAmount would take nothing)
+}
+
+void Inventory::setFresh(const std::string& id, int64_t ticks) { // (#3906)
+    for (InvSlot& s : slots) if (!s.empty() && !s.hasData() && s.id == id) s.freshLeft = ticks;
+}
 
 double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit, int64_t freshIn) {
     if (amount <= 0.0 || id.empty()) return 0.0;
@@ -359,6 +444,24 @@ double Inventory::addAmount(const std::string& id, double amount, float heat, bo
     if (tool) fill(kGrid, kSlots);
     fill(0, kGrid);
     if (!tool) fill(kGrid, kSlots);
+    if (packs && left > 0 && !tool) {
+        // The grid is full: spill into open packs, first in cell order, plain stacks only (never data, no pack inside a pack).
+        uint32_t open[kActivePacks];
+        const int64_t packCap = (int64_t)std::min(kPackCellUnits, StackLimit(id)) * 100; // centi per pack cell
+        for (int k = 0; k < openPacks(open) && left > 0; ++k)
+            for (const bool empties : { false, true }) { // top up existing stacks first, then empty cells
+                if (left <= 0) break;
+                for (PackCell& c : packs->packs.at(open[k]).cells) {
+                    if (left <= 0) break;
+                    if (empties ? !c.id.empty() : c.id != id) continue;
+                    if (empties) c = { id, 0, -1 };
+                    const int64_t put = std::min(left, packCap - c.centi);
+                    if (put <= 0) continue;
+                    c.freshLeft = MixFresh(c.centi, c.freshLeft, put, fresh);
+                    c.centi += put; left -= put;
+                }
+            }
+    }
     if (left > 0) overflowed = true;
     const double added = (KindOf(id) == ItemKind::Resource ? ToCenti(amount) : (int64_t)floor(amount + 1e-6) * 100) / 100.0 - left / 100.0;
     if (credit) obtained[id] += added;
@@ -374,11 +477,96 @@ void Inventory::noteObtained(const std::string& id, double amount, const std::st
     if (!legacy.empty()) obtained[legacy] += 1.0;
 }
 
+int Inventory::openPacks(uint32_t (&out)[kActivePacks]) const {
+    if (!packs) return 0;
+    int n = 0, backpacks = 0, pouches = 0;
+    for (const InvSlot& s : slots) {
+        if (n == kActivePacks) break;
+        if (s.empty() || !s.hasData()) continue;
+        const uint32_t num = Pack_Number(s.data);
+        const auto it = num ? packs->packs.find(num) : packs->packs.end();
+        if (it == packs->packs.end() || std::find(out, out + n, num) != out + n) continue; // a copied record is the same pack
+        int& used = it->second.tier > 0 ? backpacks : pouches;
+        if (used >= (it->second.tier > 0 ? kActiveBackpacks : kActivePouches)) continue;
+        ++used; out[n++] = num;
+    }
+    return n;
+}
+
+Pack* Inventory::openPack(uint32_t n) const {
+    uint32_t open[kActivePacks];
+    const int count = openPacks(open);
+    return std::find(open, open + count, n) == open + count ? nullptr : &packs->packs.at(n);
+}
+
+int64_t Inventory::packCenti(const std::string& id) const {
+    uint32_t open[kActivePacks];
+    int64_t c = 0;
+    for (int k = openPacks(open) - 1; k >= 0; --k)
+        for (const PackCell& cell : packs->packs.at(open[k]).cells) if (!cell.id.empty() && ItemMatches(id, cell.id)) c += cell.centi;
+    return c;
+}
+
+bool Inventory::packPut(uint32_t n, int cell, double amount) {
+    Pack* p = openPack(n);
+    if (!p || cell < 0 || cell >= kCells) return false;
+    InvSlot& s = slots[cell];
+    if (s.empty() || s.hasData() || KindOf(s.id) == ItemKind::Tool) return false;
+    const int64_t want = ToCenti(amount);
+    if (want <= 0 || want > s.centi || (KindOf(s.id) != ItemKind::Resource && want % 100 != 0)) return false;
+    const int64_t cap = (int64_t)std::min(kPackCellUnits, StackLimit(s.id)) * 100;
+    int64_t space = 0;
+    for (const PackCell& c : p->cells) space += c.id.empty() ? cap : c.id == s.id ? std::max<int64_t>(0, cap - c.centi) : 0;
+    if (space < want) return false;
+    int64_t left = want;
+    for (const bool empties : { false, true }) // the item's own cells first, then empty ones
+        for (PackCell& c : p->cells) {
+            if (left <= 0) break;
+            if (empties ? !c.id.empty() : c.id != s.id) continue;
+            if (empties) c = { s.id, 0, -1 };
+            const int64_t put = std::min(left, cap - c.centi);
+            if (put <= 0) continue;
+            c.freshLeft = MixFresh(c.centi, c.freshLeft, put, s.freshLeft);
+            c.centi += put; left -= put;
+        }
+    s.centi -= want;
+    if (s.centi <= 0) s = InvSlot{};
+    return true;
+}
+
+bool Inventory::packTake(uint32_t n, int packCell, double amount) {
+    Pack* p = openPack(n);
+    if (!p || packCell < 0 || packCell >= (int)p->cells.size()) return false;
+    PackCell& c = p->cells[packCell];
+    const int64_t want = ToCenti(amount);
+    if (c.id.empty() || want <= 0 || want > c.centi || (KindOf(c.id) != ItemKind::Resource && want % 100 != 0)) return false;
+    if (room(c.id) < want) return false;
+    ++muted; // not a pickup, and not obtained again
+    // The room() guard above already keeps the take out of the packs: no need to detach them here.
+    addAmount(c.id, want / 100.0, 0.0f, false, c.freshLeft);
+    --muted;
+    c.centi -= want;
+    if (c.centi <= 0) c = PackCell{};
+    return true;
+}
+
+Inventory Inventory::trial(PackTable& scratch) const {
+    Inventory t = *this;
+    t.journal = false;
+    if (packs) {
+        uint32_t open[kActivePacks];
+        for (int k = openPacks(open) - 1; k >= 0; --k) scratch.packs[open[k]] = packs->packs.at(open[k]);
+        t.packs = &scratch;
+    }
+    return t;
+}
+
 bool Inventory::removeAmount(const std::string& id, double amount) {
     const int64_t want = ToCenti(amount);
     if (want <= 0) return true;
     int64_t have = 0;
     for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) have += s.centi;
+    if (packs) have += packCenti(id);
     if (have < want) return false;
     int64_t left = want;
     auto takeFrom = [&](int i) {
@@ -389,10 +577,24 @@ bool Inventory::removeAmount(const std::string& id, double amount) {
         if (s.centi <= 0) s = InvSlot{};
     };
     // The preferred cell first (the hotbar cell in hand: its tool wears, its blocks run out), then the main grid from
-    // its last stacks (so the first stay put), then the other hotbar cells, the off hand last (#165).
+    // its last stacks (so the first stay put), then the other hotbar cells, the open packs (#5638), the off hand last (#165).
     if (preferred >= 0 && preferred < kSlots) takeFrom(preferred);
     for (int i = kGrid - 1; i >= 0 && left > 0; --i) takeFrom(i);
     for (int i = kSlots - 1; i >= kGrid && left > 0; --i) takeFrom(i);
+    if (packs && left > 0) {
+        uint32_t open[kActivePacks];
+        const int count = openPacks(open);
+        for (int k = 0; k < count && left > 0; ++k) {
+            std::vector<PackCell>& cells = packs->packs.at(open[k]).cells;
+            for (int i = (int)cells.size() - 1; i >= 0 && left > 0; --i) {
+                PackCell& cell = cells[i];
+                if (cell.id.empty() || !ItemMatches(id, cell.id)) continue;
+                const int64_t take = std::min(left, cell.centi);
+                cell.centi -= take; left -= take;
+                if (cell.centi <= 0) cell = PackCell{};
+            }
+        }
+    }
     takeFrom(kOffHand);
     return true;
 }
@@ -400,12 +602,14 @@ bool Inventory::removeAmount(const std::string& id, double amount) {
 double Inventory::amount(const std::string& id) const {
     int64_t c = 0;
     for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) c += s.centi;
+    if (packs) c += packCenti(id);
     return c / 100.0;
 }
 
 int Inventory::count(const std::string& id) const {
     int64_t c = 0;
     for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) c += s.centi;
+    if (packs) c += packCenti(id);
     return (int)(c / 100);
 }
 
@@ -490,8 +694,8 @@ bool Inventory::canCraft(const Recipe& r) const {
         if ((head ? held(in.first) : count(in.first)) < in.second) return false;
     }
     // The output must fit (after the inputs are taken out), or crafting would destroy ingredients.
-    Inventory after = *this;
-    after.journal = false;
+    PackTable scratch;
+    Inventory after = trial(scratch);
     for (auto& in : r.inputs) {
         if (composed && Composed_IsHeadPartOf(r.output, in.first)) after.takeHeadParts(in.first, in.second);
         else after.removeAmount(in.first, in.second);
@@ -675,6 +879,57 @@ TEST_F(InventoryTest, ToolsGoToTheHotbarAndNeverStack) {
     EXPECT_EQ(inv.grid()[0].id, "stone");
 }
 
+TEST_F(InventoryTest, PickupFilterCollectsByDefaultLeavesAndKeepsUpToN) { // (#5637)
+    PickupFilter f;
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 500.0, 3.0), 3.0);
+    f.leave("stone");
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 0.0, 3.0), 0.0);
+    f.keep("stone", 10);
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 8.0, 3.0), 2.0);
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 12.0, 3.0), 0.0);
+    EXPECT_DOUBLE_EQ(f.allowed("iron_ore", 12.0, 3.0), 3.0);
+    f.collect("stone");
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 12.0, 3.0), 3.0);
+}
+
+TEST_F(InventoryTest, PickupFilterLeftMaterialIsNotCreatedAndOresStillArrive) { // (#5637) 100 m3 at 2 items a m3
+    Inventory inv;
+    inv.pickup.leave("stone");
+    for (int i = 0; i < 400; ++i) { inv.pickUpFractional("stone", 0.5f); inv.pickUpFractional("iron_ore", 0.25f); }
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 0.0);
+    EXPECT_EQ(inv.obtainedTotal("stone"), 0.0);
+    EXPECT_NEAR(inv.amount("iron_ore"), 100.0, 0.02);
+    inv.pickup.collect("stone");
+    inv.pickUpFractional("stone", 0.004f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 0.0); // nothing that was left is still waiting in the remainder
+}
+
+TEST_F(InventoryTest, PickupFilterKeepsUpToNThroughFractionalStrokes) { // (#5637)
+    Inventory inv;
+    inv.pickup.keep("stone", 200);
+    for (int i = 0; i < 700; ++i) inv.pickUpFractional("stone", 0.337f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+    inv.pickUp("stone", 5);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+    ASSERT_TRUE(inv.remove("stone", 3)); // used some: digging tops it up again
+    for (int i = 0; i < 100; ++i) inv.pickUpFractional("stone", 0.337f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+}
+
+TEST_F(InventoryTest, PickupFilterCountsTheStackOnTheCursor) { // (#5637)
+    Inventory inv;
+    inv.pickup.keep("stone", 20);
+    inv.pickUp("stone", 8);
+    const InvSlot hand{ "stone", 1000 };
+    inv.onHand = &hand;
+    inv.pickUp("stone", 30);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 10.0); // 10 held + 10 in the grid
+    for (int i = 0; i < 100; ++i) inv.pickUpFractional("stone", 0.4f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 10.0);
+    inv.pickUp("iron_ore", 5);
+    EXPECT_DOUBLE_EQ(inv.amount("iron_ore"), 5.0);
+}
+
 TEST_F(InventoryTest, OverflowReturnsWhatDidNotFit) {
     Inventory inv;
     const double left = inv.addAmount("stone", 8192.0 * Inventory::kSlots + 7.0);
@@ -715,6 +970,47 @@ TEST_F(InventoryTest, RemoveTakesThePreferredCellFirstThenTheLastStacks) {
     EXPECT_EQ(inv.grid()[0].centi, 1000);
     EXPECT_FALSE(inv.removeAmount("stone", 16)) << "not enough: nothing is taken";
     EXPECT_EQ(inv.count("stone"), 15);
+}
+
+TEST(Inventory, FreshOfAmountMatchesTheCellsRemoveAmountTakes) {
+    Inventory inv;
+    inv.grid()[0] = { "berries", 500 };
+    inv.grid()[0].freshLeft = 5000;
+    inv.grid()[Inventory::kGrid - 1] = { "berries", 500 };
+    inv.grid()[Inventory::kGrid - 1].freshLeft = 100;
+    EXPECT_EQ(inv.freshOfAmount("berries", 3.0), 100) << "only the last grid stack is taken, not the all-stacks average";
+    EXPECT_EQ(inv.freshOfAmount("berries", 0.0), -1);
+    ASSERT_TRUE(inv.removeAmount("berries", 3.0));
+    EXPECT_EQ(inv.grid()[Inventory::kGrid - 1].centi, 200);
+    EXPECT_EQ(inv.grid()[0].centi, 500);
+    EXPECT_EQ(inv.freshOfAmount("berries", 2.0), 100) << "the rest of the last stack still ages at 100";
+}
+
+TEST(Inventory, FreshOfAmountCountsPreferredCellOnce) {
+    Inventory inv;
+    inv.grid()[0] = { "berries", 500 };
+    inv.grid()[0].freshLeft = 5000;
+    inv.grid()[5] = { "berries", 100 };
+    inv.grid()[5].freshLeft = 100;
+    inv.preferred = 5;
+    EXPECT_NEAR(inv.freshOfAmount("berries", 3.0), 3367, 1) << "100 centi at 100 from preferred, then 200 at 5000 from grid 0";
+}
+
+TEST_F(InventoryTest, FreshOfAmountTakesOpenPackCellsLastFirst) {
+    PackTable table;
+    Inventory inv;
+    inv.packs = &table;
+    const uint32_t n = table.create(0);
+    inv.grid()[Inventory::kGrid] = { "pouch", 100 };
+    inv.grid()[Inventory::kGrid].data = "pk=" + std::to_string(n);
+    Pack& pack = table.packs.at(n);
+    pack.cells[0] = { "berries", 500, 5000 };
+    pack.cells[1] = { "berries", 500, 100 };
+    EXPECT_EQ(inv.freshOfAmount("berries", 3.0), 100) << "removeAmount takes the pack's last cell first";
+    EXPECT_NEAR(inv.freshOfAmount("berries", 6.0), 916, 1) << "500 centi at 100 plus 100 centi at 5000: (500*100+100*5000)/600";
+    ASSERT_TRUE(inv.removeAmount("berries", 3.0));
+    EXPECT_EQ(pack.cells[1].centi, 200);
+    EXPECT_EQ(pack.cells[0].centi, 500);
 }
 
 TEST_F(InventoryTest, SwapMergesSameItemsUpToTheLimit) {
@@ -981,6 +1277,43 @@ TEST(ItemDBPartCost, DecorPiecesStayResource) {
     }
 }
 
+TEST(ItemDBPartCost, StoragePartsHaveOwnBlockItems) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const std::pair<PartType, const char*> rows[] = {
+        { PartType::StorageController, "storage_controller" }, { PartType::StorageDrive, "storage_drive" },
+        { PartType::StorageInterface, "storage_interface" }, { PartType::StorageTerminal, "storage_terminal" } };
+    for (const auto& r : rows) {
+        ASSERT_STREQ(PartCostItem(r.first), r.second) << "each storage part costs its own item (#3815)";
+        ASSERT_NE(db.find(r.second), nullptr) << r.second;
+        EXPECT_EQ(db.find(r.second)->kind, ItemKind::Block) << r.second << " is a placeable block";
+    }
+}
+
+TEST(ItemDBData, RecipeLineWithoutEqualsIsRejected) {
+    { std::ofstream f("recipe_no_equals_items.txt"); f << "stone | Stone | resource | 1,2,3 | rock\n"; }
+    { std::ofstream f("recipe_no_equals_recipes.txt"); f << "stone 1 = stone 1\nbroken_line_without_equals\n"; }
+    ItemDB db;
+    ASSERT_TRUE(db.load("recipe_no_equals_items.txt", "recipe_no_equals_recipes.txt"));
+    ASSERT_EQ(db.recipes().size(), 1u) << "the good recipe still loads";
+    ASSERT_EQ(db.rejected().size(), 1u) << "the no-'=' line is reported, not silently dropped";
+    EXPECT_EQ(db.rejected()[0], "broken_line_without_equals");
+}
+
+TEST(ItemDBData, ShippedRecipeLinesHaveEquals) {
+    std::ifstream f("resources/data/recipes.txt");
+    ASSERT_TRUE(f.is_open());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        EXPECT_NE(line.find('='), std::string::npos) << "dropped recipe line: " << line;
+    }
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    EXPECT_TRUE(db.rejected().empty()) << "shipped recipes.txt drops nothing";
+}
+
 TEST(ItemDBData, NoItemIdIsDefinedTwice) { // (#5354) two `piston` lines: the later one silently replaced the first
     std::set<std::string> ids;
     for (const char* path : { "resources/data/items.txt", "resources/data/magic_items.txt" }) {
@@ -1197,6 +1530,100 @@ TEST_F(InventoryTest, AddAmountCarriesTheFreshnessItIsGiven) {
     inv.addAmount("stone", 5);
     EXPECT_EQ(inv.grid()[1].freshLeft, -1) << "non-food default: untracked as before";
     gFoodShelfDays = saved;
+}
+
+namespace {
+uint32_t HoldPack(Inventory& inv, PackTable& table, int tier, int cell) {
+    const uint32_t n = table.create(tier);
+    inv.packs = &table;
+    inv.grid()[cell] = InvSlot{ "pouch", 100 };
+    inv.grid()[cell].data = ItemData::SetInt("", "pk", (int)n);
+    return n;
+}
+void FillGridWithDirt(Inventory& inv, std::initializer_list<int> except) {
+    for (int i = 0; i < Inventory::kSlots; ++i)
+        if (std::find(except.begin(), except.end(), i) == except.end()) inv.grid()[i] = InvSlot{ "dirt", 100 };
+}
+}
+
+TEST_F(InventoryTest, PickupsSortIntoOpenPacksFirstInCellOrder) {
+    Inventory inv; PackTable table;
+    HoldPack(inv, table, 0, 0);
+    const uint32_t backpack = HoldPack(inv, table, 1, Inventory::kGrid);
+    (void)backpack;
+    FillGridWithDirt(inv, { 0, Inventory::kGrid });
+    for (int i = 0; i < 39; ++i) table.packs[table.packs.begin()->first].cells[i] = { "stone", 10000, -1 };
+    EXPECT_EQ(inv.addAmount("stone", 150), 0.0);
+    EXPECT_EQ(inv.count("stone"), 39 * 100 + 150); // the 39 pre-filled cells plus the 150 picked up
+    EXPECT_EQ(table.packs.begin()->second.cells[39].centi, 10000);
+    EXPECT_EQ(table.packs.rbegin()->second.cells[0].centi, 5000);
+}
+
+TEST_F(InventoryTest, PickupOverflowAfterPacksFull) {
+    Inventory inv; PackTable table;
+    const uint32_t n = HoldPack(inv, table, 0, 0);
+    FillGridWithDirt(inv, { 0 });
+    for (PackCell& c : table.packs[n].cells) c = { "stone", kPackCellUnits * 100, -1 };
+    EXPECT_EQ(inv.addAmount("stone", 5), 5.0);
+    EXPECT_TRUE(inv.overflowed);
+}
+
+TEST_F(InventoryTest, BulkPickupWithThreePacksStaysFast) {
+    Inventory inv; PackTable table;
+    HoldPack(inv, table, 3, 0);
+    HoldPack(inv, table, 0, 1);
+    HoldPack(inv, table, 0, 2);
+    FillGridWithDirt(inv, { 0, 1, 2 });
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 500; ++i) EXPECT_EQ(inv.addAmount("stone", 20), 0.0);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_EQ(inv.count("stone"), 10000);
+    EXPECT_LT(elapsed, 2000);
+}
+
+TEST_F(InventoryTest, PackTakeStaysInGrid) {
+    Inventory inv; PackTable table;
+    const uint32_t first = HoldPack(inv, table, 0, 0);
+    const uint32_t second = HoldPack(inv, table, 0, 1);
+    table.packs[first].cells[0] = { "stone", 6000, -1 };
+    FillGridWithDirt(inv, { 0, 1 }); // no empty grid slot: room() for stone is 0, so the take must refuse
+    EXPECT_FALSE(inv.packTake(first, 0, 60));
+    EXPECT_EQ(table.packs[first].cells[0].id, "stone");
+    EXPECT_EQ(table.packs[first].cells[0].centi, 6000);
+    for (const PackCell& c : table.packs[second].cells) EXPECT_TRUE(c.id.empty());
+}
+
+namespace {
+uint32_t HoldAgePack(Inventory& inv, PackTable& table, int tier, int cell) {
+    const uint32_t n = table.create(tier);
+    inv.packs = &table;
+    inv.grid()[cell] = InvSlot{ "pouch", 100 };
+    inv.grid()[cell].data = ItemData::SetInt("", "pk", (int)n);
+    return n;
+}
+}
+
+TEST_F(InventoryTest, PackFoodSpoilsLikeGridFood) {
+    Inventory inv; PackTable table;
+    const uint32_t n = HoldAgePack(inv, table, 0, 0);
+    table.packs[n].cells[0] = { "berries", 200, 100 };
+    inv.spoil(150);
+    EXPECT_EQ(table.packs[n].cells[0].id, "rot");
+    EXPECT_EQ(table.packs[n].cells[0].freshLeft, -1);
+    EXPECT_EQ(table.packs[n].cells[0].centi, 200);
+    table.packs[n].cells[0] = { "berries", 200, 100 };
+    inv.spoil(50);
+    EXPECT_EQ(table.packs[n].cells[0].freshLeft, 50);
+    EXPECT_EQ(table.packs[n].cells[0].id, "berries");
+}
+
+TEST_F(InventoryTest, PackFoodAgeMirrorNeverRots) {
+    Inventory inv; PackTable table;
+    const uint32_t n = HoldAgePack(inv, table, 0, 0);
+    table.packs[n].cells[0] = { "berries", 200, 30 };
+    inv.ageMirror(100);
+    EXPECT_EQ(table.packs[n].cells[0].freshLeft, 1);
+    EXPECT_EQ(table.packs[n].cells[0].id, "berries");
 }
 
 // (#3665) The tier-9 machine hull is IV (8192 V): the id, the name and every recipe say iv_hull.

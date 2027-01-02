@@ -29,7 +29,15 @@ struct MenuResult {
 // a load from it shows the loading screen, as the player's does.
 inline MenuResult gMenuRequest;
 
+// (#6380) The Host page's Host click and the answer to its question. A saved world with the new water asks first: `r` is
+// left alone until Menu_HostAnswer(true, r). Neither touches the save (main.cpp switches it as hosting starts).
+void Menu_HostClicked(const MenuResult& want, MenuResult& r);
+bool Menu_HostAsking();
+void Menu_HostAnswer(bool host, MenuResult& r);
+
 enum HudWidget { kHudHotbar = 0, kHudVitals, kHudMinimap, kHudToasts, kHudCount }; // (#575)
+
+struct BlockEntry { int kind = 0; std::string id; std::string lastName; }; // (#3134) kind 0 = public id, 1 = Steam id (reserved)
 
 struct GameSettings {
     float mouseSensitivity = 1.0f;  // multiplier on the default look speed
@@ -37,10 +45,11 @@ struct GameSettings {
     float volume = 0.35f;
     float busVolume[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }; // (#1238) per AudioBus (audiomixer.h); [0] Master is `volume`. Audio v2 only
     bool voiceMicEnabled = false;  // (#3134) voice chat: the mic is OFF until the player enables it (user decision 2026-12-17)
-    int voiceDevice = -1;          // (#3134) selected voice capture device; -1: none chosen
-    int voicePttKey = 0;           // (#3134) push-to-talk key code; 0: none bound
+    std::string voiceDevice;       // (#3134) voice capture device by name; empty or missing: the default device
+    int voicePttKey = 0;           // (#3134) push-to-talk key or mouse binding code (playerinput.h); 0: none bound
+    bool voiceIncoming = true;     // (#3134) hear other players (ruling 2026-12-17: on by default)
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
-    int llmMode = 0; // (#3116) in-game LLM: 0 off (default), 1 cpu, 2 gpu; step-1 stub, stored and loaded only
+    int llmMode = 0; // (#3123) in-game LLM: 0 off (default), 1 on; any other stored value counts as off
     bool foliage = true;
     bool grass = true;              // (#5170) no menu row, not in settings.txt: the minimum preset turns it off (`foliage` is the player's grass option)
     int fpsCap = 0;                 // (#1624) frames a second at most; 0: uncapped (VSync, when on, holds it to the monitor)
@@ -56,7 +65,16 @@ struct GameSettings {
     bool showHands = true;          // the hands and held tool (a fixed reference in view: motion sickness)
     int handBob = 0;                // 0 full, 1 reduced, 2 off
     int terrainDetail = 1;          // 0 Low, 1 Medium, 2 Balanced, 3 High, 4 Ultra: LOD factor 2 / 2.5 / 2.75 / 3 / 4 (#297, #1610)
-    int shadowQuality = 2;          // (#4881) 0 Low (no wide terrain cascade), 1 Medium, 2 High (default: old saves read High)
+    int shadowQuality = 2;          // (#4881) -1 Minimal (no sun shadow maps, #5604), 0 Low (no wide terrain cascade), 1 Medium, 2 High (default: old saves read High)
+    int waterFoam = 2;              // (#6036) 2 new foam (strands and fall landings), 0 today's foam from speed alone; Graphics menu row, the Low/High presets set it
+    int waterLook = 1; // (#6036) 1 look C, 0 today's water; the Low/Min presets set it
+    bool ssao = true;               // (#5604) ambient occlusion in the post pass
+    bool contactShadows = true;     // (#5604)
+    bool bloom = true;              // (#5604)
+    int treeNear = 400;             // (#5604) m: full tree meshes inside, simple ones beyond (100, 200 or 400)
+    int terrainAniso = 8;           // (#5604) anisotropic filtering of the terrain textures: 1, 2, 4 or 8
+    int treeDist = 2000;            // tree draw distance, m (100..10000); RAYLIBGAME_TREE_DIST wins
+    int grassDist = 100;            // grass draw distance, m (10..200); RAYLIBGAME_GRASS_DIST wins
     int cameraSmoothing = 2;        // 0 Off, 1 Low, 2 Default, 3 High: eye smoothing strength (#168)
     bool speedVignette = false;     // darken the screen edges when moving or turning fast (#168)
     bool fireFlicker = true;        // torches and campfires flicker their light (#558: off = a steady glow)
@@ -85,16 +103,25 @@ struct GameSettings {
     std::vector<std::string> mpRecent; // servers joined, newest first (at most 5)
     int mpPort = 27015, mpMaxPlayers = 8;
     std::string playerUuid;          // (#346) this install's player id on every server (made once; a name is only what others see)
+    std::vector<BlockEntry> mpBlocked; // (#3134) blocked players, by id
 };
 extern GameSettings settings;
 // (#5170) The minimum graphics preset, which perf runs measure: every quality option at its lowest or off. A new quality knob
 // (#4888) joins here and is applied in Settings_ApplyGraphics.
 void Settings_FillMin(GameSettings& s);
 bool Settings_MinPreset();       // RAYLIBGAME_SETTINGS=min
-void Settings_ApplyGraphics();   // the graphics options only (benches, which read no settings.txt); the preset laid over `settings`
+void Settings_FillLow(GameSettings& s); // (#4888) RAYLIBGAME_SETTINGS=low and the "Quality preset" row in the Graphics menu; see presetknobs.h
+void Settings_FillQualityPreset(GameSettings& s, int preset); // 0 = Low, 1 = High; overwrites only the covered fields
+int Settings_QualityPresetOf(const GameSettings& s); // 0 = Low, 1 = High, 2 = Custom
+void Settings_ApplyGraphics();   // the graphics options only (benches, which read no settings.txt); a preset laid over `settings`
+void Settings_ApplyEnvPreset();  // at start, before settings.txt: Minimum applies every graphics option, Low only bloom off
 void Settings_PrintInEffect();   // one line: the graphics values the run draws with
+std::string Settings_LocalNameOrDefault(const std::string& n); // (#3105) n unchanged if acceptable, else "player"
 void Settings_Load();            // settings.txt (missing: defaults)
 void Settings_Save();
+bool BlockList_IsBlocked(const GameSettings& s, int kind, const std::string& id);
+void BlockList_Block(GameSettings& s, int kind, const std::string& id, const std::string& lastName = "");
+void BlockList_Unblock(GameSettings& s, int kind, const std::string& id);
 void Settings_Apply();           // to the player, ship, camera, audio, foliage and frame cap
 int Display_MonitorHz();         // (#1624) the window's monitor's refresh rate (the fastest monitor's if it reads nothing; logged)
 
@@ -105,7 +132,10 @@ MenuResult Menu_Pause();
 bool Hud_ArrangeOn();
 void Hud_ArrangeSet(bool on);                    // leaving the mode saves the settings
 float Hud_FractionAfterDrag(float startFrac, float deltaPx, float screenPx); // a dragged anchor as a screen fraction, clamped to 0.005..0.955
+bool Menu_VoiceKeyAllowed(int code); // what push-to-talk may be bound to: not the left mouse button (every click would transmit)
+bool Menu_SettingsOpen();        // the settings page is up (nothing drawn beside it takes clicks)
 void Menu_ResetPause();          // back to the pause menu's first page when it opens
+void Menu_TestLoadPage(const std::string& askOldWater); // (#6067) tests: the Load page, with that save (its name, or "") asked to switch
 bool Menu_TestSaves();           // --test-saves (#279): copy, rename and delete a scratch save with regions and bake
 void Menu_TestSettings(int tab, bool pause); // --shot-settings (#512): open the settings page on a tab (0 Graphics .. 3 Gameplay)
 void Menu_SettingsLayout(float& contentBottom, Rectangle& back); // the last drawn page: its rows' bottom and the Back button
@@ -117,6 +147,9 @@ bool Menu_IsWorldSave(const std::string& path);
 // Multiplayer (#341): back on the Join (or Host) page with why it failed (refused, timed out, the server didn't start).
 void Menu_MultiplayerFailed(bool host, const std::string& why);
 void Menu_RememberServer(const std::string& address); // a server joined: first in the recent list
+void MpRecent_Add(std::vector<std::string>& recent, const std::string& address); // put address newest-first, no duplicates, at most 5; an empty address is ignored.
+// A recent address's button label, shortened with "..." to fit maxWidth (measured at fontSize); the full address is kept for the click.
+std::string MpRecent_Label(const std::string& address, float maxWidth, int fontSize, int (*measure)(const char*, int));
 // Tests (--test-mp-menu): open a multiplayer page (0 the Multiplayer page, 1 Join, 2 Host).
 void Menu_TestMultiplayer(int page);
 // (#2238) One frame of keys for a menu text field (name, address, password, port): what was typed, and the shortcuts.

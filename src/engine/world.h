@@ -85,6 +85,9 @@ struct WorldStats {
     long long evicted = 0;                  // cache evictions since start
     long long lodFades = 0;                 // nodes cross-faded into their replacements since start (#243)
     int lodUncovered = 0;                   // (#1418) desired LOD nodes neither ready nor covered by a kept node: gaps on screen
+    uint64_t statsSeq = 0;                  // (#5668) incremented once per worldUpdate stats pass, so a stale lodUncovered can be told from a post-(re)load one
+    long lodSplitPhases = 0;                // (#5302) split-selection phase dispatches (0 with the switch off)
+    int lodSweepPasses = 0;                 // (#5302) complete sliced free-sweep passes (walk + frees)
     long long waterBuilds = 0; double waterMs = 0.0; // water-only chunk redraws (#360) since start, their worker time
     long long waterFullBuilds = 0; long long waterCacheBytes = 0; // full builds asked for by water; chunk water caches now
 };
@@ -143,6 +146,11 @@ uint64_t WorldFingerprint(const Scene& world);
 // Takes the fingerprint's density samples on a worker and keeps them per field, so a join's WorldFingerprint is a hash of
 // kept numbers (#2735: the planet's 294 samples took 28-46 s on a server and held the main thread through the join).
 void WorldFingerprint_Warm(const Scene& world);
+// (#2824) A server that will warm up says so before it listens; until those samples are in, a join is told to retry
+// (WorldFingerprint would hold the main thread for them).
+void WorldFingerprint_ExpectWarm();
+bool WorldFingerprint_Ready();
+void WorldFingerprint_FinishWarm(); // waits for the warm-up worker; main calls it before exit() runs the statics' destructors
 // Drops the whole world (jobs, machines, water, rings, bodies and their GPU meshes): quitting to the main menu (#270).
 void unloadWorld(Scene& world);
 void BeginWorldStreaming();            // for games that add bodies themselves: WorldIdle() waits for them
@@ -153,6 +161,7 @@ void loadWorld(Scene& world);          // extra objects from assets/scenes/world
 void advanceBodies(Scene& world, float dt);  // spin and orbit bodies; call BEFORE updating anything that rides them
 double WorldTime();                          // seconds of simulated time (advances only while playing; saved)
 void PlaceBodyOnOrbit(Planetoid& p);             // position (and velocity) on its analytic orbit now
+bool CaptureAnchor(Planetoid& p);                // (#1279) a captured rock onto a circular orbit about its parent; false if it cannot
 // Region files of a body's deltas (id = body index, or a ring rock's id): save the changed regions, load all.
 int SaveRegionsFor(const TerrainDeltas& edits, std::unordered_set<TerrainDeltas::Key>& dirty, bool& allDirty, std::string& savedTo, int body, const std::string& dir);
 std::shared_ptr<const TerrainDeltas> LoadRegionsFor(int body, const std::string& dir, size_t strokes);
@@ -173,6 +182,10 @@ inline float gFrameBusyMs = 0.0f;
 inline float gTargetFrameMs = 0.0f;
 inline void SetFrameTarget(int fps, int vsyncHz = 0) { const int hz = fps > 0 ? fps : vsyncHz; gTargetFrameMs = hz > 0 ? 1000.0f / (float)hz : 0.0f; }
 bool WorldIdle();                      // no queued/running jobs and nothing left to upload
+struct WorldIdleWait { int generationActive = 0; int foregroundBuilds = 0; bool foregroundJobsBusy = false; int foregroundResults = 0; int foregroundPendingUploads = 0; };
+WorldIdleWait WorldIdleWaitInfo();     // read-only snapshot of what WorldIdle() waits on
+int WorldLodPending(Scene& world);     // read-only: foreground (non-background) nodes not ready yet
+std::string WorldIdlePendingText(const WorldIdleWait& w, int lodPending); // comma-joined pending terms, "" when nothing is pending
 void World_ClearStreamingQueues();     // #387: drop queued GPU blocks, results and pending uploads (unloadWorld calls it)
 inline bool gJobLog = false;           // --perf-log: the job queue and mix every second (#387)
 // Spawn preload (#294): from now until the ring around the camera is built, ring builds run at full rate (no
@@ -180,6 +193,10 @@ inline bool gJobLog = false;           // --perf-log: the job queue and mix ever
 void BeginSpawnPreload();
 bool SpawnPreloadPending(float* progress = nullptr);
 const WorldStats& GetWorldStats();
+bool World_NearReadyWithin(const Planetoid& p, Vector3 camLocal, float radius, int& ready, int& total);
+inline bool LoadNearReady(int nearReady, int nearTotal, int lodUncovered, bool lodFresh) { return lodFresh && nearTotal > 0 && nearReady == nearTotal && lodUncovered == 0; }
+inline constexpr float kLoadNearTreeRange = 300.0f;
+inline bool LoadNearComplete(int nearReady, int nearTotal, int lodUncovered, bool lodFresh, bool waterIdle, bool buildingsIdle, bool treesReady) { return LoadNearReady(nearReady, nearTotal, lodUncovered, lodFresh) && waterIdle && buildingsIdle && treesReady; }
 // (#2723) One node's trip through the build pipeline, for streaming-latency tests. World_TraceNode starts a trace (times
 // in s since that call; -1: not reached yet). holdFrames: frames the upload back-pressure held new GPU batches meanwhile.
 struct NodeTrace {
@@ -197,6 +214,21 @@ void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit, EditCause c
 void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count, EditCause cause = EditCause::Unknown); // many strokes, one snapshot
 // Last revision in a body's edit log (0: none yet).
 uint64_t World_EditRevision(const Planetoid& planetoid);
+// (#6170) Existing nodes the most recent AfterTerrainEdits call requested a rebuild of (0 before any edit). Measurement only.
+size_t World_LastEditTouchedNodes();
+// (#6170 step 0) Arrival watch on the most recent edit's requested nodes; arrival = drained result of version >= requested, or freed. Stats: steady_clock ms, worldUpdate frames.
+struct EditArrivalStats { double firstMs = -1.0, lastMs = -1.0; long firstFrame = -1, lastFrame = -1; size_t arrived = 0, members = 0; bool complete = false; };
+void World_WatchLastEdit();
+EditArrivalStats World_EditArrivalStats();
+// (#6170 step 1) Edit batches: record-only bookkeeping of which nodes a rebuild request belongs to.
+struct EditBatchInfo { uint64_t id = 0; long frame = 0; std::vector<NodeKey> members; };
+void World_AdvanceEditFrame();
+std::vector<EditBatchInfo> World_EditBatches(uint64_t body);
+size_t World_HeldBatchCount(uint64_t body); // (#6170 step 2) batches of the body with >=2 members
+size_t World_StagedNodeCount(uint64_t body); // (#6170 step 2) members currently staged (held, not yet swapped)
+std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals(); // (batch id, node) of drained batched results
+double World_ArrivalNowMs();
+long World_ArrivalFrame();
 // (#3679) Test helper: draw-list nodes over one body-local point.
 struct DrawnOver { int nodes = 0, stale = 0, notReady = 0; int finestLevel = 99; };
 DrawnOver World_DrawnOver(const Planetoid& planetoid, Vector3 local, uint64_t minRev);
@@ -224,6 +256,8 @@ void RequestRemesh(Planetoid& planetoid, Vector3 localCentre, float radius, floa
 std::vector<TerrainDeltas::Key> Regions_List(const TerrainDeltas& deltas);
 std::vector<uint8_t> Region_Encode(const TerrainDeltas& deltas, TerrainDeltas::Key region);
 uint64_t Region_Hash(const std::vector<uint8_t>& bytes);
+// (#3699) One hash per edited region (Region_Hash of its RGN5 bytes), sorted by region key.
+std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& deltas);
 bool Region_Install(Planetoid& planetoid, TerrainDeltas::Key region, const uint8_t* data, size_t size);
 
 // Physics helpers (render-space points). Distance is approximate: (ISO - density) / |gradient|.
@@ -231,9 +265,13 @@ bool TerrainSurfaceDistance(Planetoid& p, Vector3 renderPoint, float& dist, Vect
 Planetoid* NearestPlanetoid(Scene& world, Vector3 renderPoint); // by distance to the surface radius
 // In the sea: below sea level over open ocean and above its floor (a dry cave below sea level is not).
 bool IsUnderwater(Scene& world, Vector3 renderPoint);
+bool IsUnderwaterAt(const Planetoid& body, Vector3 local); // the same of one body, body-local
 // A river's current at a point (world-space velocity, m/s; zero outside generated river water, #361): ~1 m/s
 // downstream mid-channel, slower to the banks; a simulated (released, dammed) reach has none here.
 Vector3 RiverCurrent(Planetoid* body, Vector3 renderPoint);
+// (#6647) RiverCurrent for a swimmer or wader: over a 3D box the band feet..feet+heightM, not the column mean.
+// RiverCurrent (the column mean, or the generated river) where S0 has no band to read.
+Vector3 RiverCurrentBody(Planetoid* body, Vector3 renderFeet, Vector3 up, float heightM);
 void SetWorldSavePath(const char* path); // bench runs save to their own file, never the player's (also clears the override below)
 const char* WorldSavePath();
 // The erosion bake's cache file: <save>.erosion, unless set here (#2261: a joined game keys it by the server's world, so
@@ -252,9 +290,17 @@ void SharedBake_After(const std::string& cache, const std::string& shared, bool 
 // BackupsKept() stay (RAYLIBGAME_BACKUPS=N, default 5, 0 none).
 void BackupSave(const char* prefix = ""); // prefix "pre-v<N>-": the backup taken before an upgrade, never pruned (#1693)
 int BackupsKept();
+// (#6067) Copies `save` with its player records and S0 water (and, asked for, its regions) into <save>.backups/<prefix><time>/.
+// The folder, or "" if any part could not be copied (with regions, the partial folder is then removed). `saveCopied`: the
+// world file itself got there. Prunes nothing; a "pre-" folder is never pruned.
+std::string BackupSaveAt(const std::string& save, const std::string& prefix, bool withRegions, bool* saveCopied = nullptr);
 std::string BackupDir();
 extern bool gSandboxWorld; // --sandbox (#662): the start planet is a flat test plane (set before world generation)
 class JobSystem;
+// A WorldJobs() job at this priority or above is background: WorldIdle() does not wait for it, and it starts after every
+// view build. Preload-ring builds (#296) queue at this plus their distance rank.
+constexpr float kBackgroundPriority = 1e7f;
+
 JobSystem& WorldJobs(); // the shared worker pool (chunk builds, foliage tiles)
 bool WorldJobs_Closed();   // the pool was shut down and is gone (#4978)
 void WorldJobs_ReopenForTests(); // unit tests only: lets WorldJobs() build a pool again after a shutdown
@@ -277,6 +323,12 @@ DVec3 BodyAngularVelocity(Vector3 rotationDeg, Vector3 spinDegPerS);
 // (#1183) the game's work to finish before a save (queued blueprint foundations); nullptr: none
 inline void (*gBeforeSaveWorld)() = nullptr;
 bool SaveWorld(Scene& world);          // saves/world.sav
+// (#6244) The F5 save and the autosave, which nothing needs on disk at return: saved at once, unless an S0 step is in
+// flight; then on the first frame it has landed, after kSaveWaitFrames at the latest. Any other SaveWorld, a load, an unload
+// or another save path does it at once. `done` gets the result; requests made while one is pending share its save.
+void RequestSaveWorld(Scene& world, void (*done)(bool ok));
+void RequestedSave_Frame(); // once a frame, before s0world::Frame
+void FlushRequestedSave();  // saves now if one is still asked for
 // Game-specific save data. The load hook must read everything up to and including "end_extras".
 extern std::function<void(FILE*)> saveExtrasHook;
 extern std::function<void(FILE*)> loadExtrasHook;
@@ -288,6 +340,9 @@ void World_AddUnloadHook(std::function<void()> hook);
 // is refused with nothing touched: false, and LastLoadError() says why (for the load screen). An older save (13 on) gets the
 // backup first and is upgraded in memory; gSaveNoticeHook then gets "Save upgraded from version N; dropped: ..." (the game toasts it).
 bool LoadWorldSave(Scene& world);
+// (#5668) Set by an in-game load (F9, the debug menu's Load button) instead of calling LoadWorldSave directly:
+// main.cpp's menu block consumes it as a LoadGame action, so the load goes through enterGame's loading screen.
+inline bool gInGameLoadRequested = false;
 const std::string& LastLoadError(); // why the last LoadWorldSave failed ("" when it did not, or failed for no stated reason)
 inline std::function<void(const std::string&)> gSaveNoticeHook;
 // (#943) The last LoadWorldSave's phases (ms): the world regenerated from the seed, and the saved edits (region deltas).

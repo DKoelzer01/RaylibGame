@@ -1,5 +1,7 @@
 #include "survival.h"
+#include "../engine/factory.h"
 #include "uipalette.h"
+#include "colourcues.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
 #include "alchemy.h" // (#5294) PotionEffect, for the HUD cold test
@@ -10,6 +12,9 @@
 #include "playerinput.h"
 #include "suit.h"
 #include "questtree.h"
+#include "../engine/headless.h" // (#2358) a dedicated server never mirrors into a team
+#include "teamquests.h" // (#2358) mirroring the host's own events into its team's book
+#include "playerrecord.h" // Teams_Of, PlayerId_Local
 #include "weather.h"
 #include "rocket.h"
 #include "structures.h" // (#1692) map_fragment
@@ -184,20 +189,25 @@ namespace { struct ShelfHook { ShelfHook() { gFoodShelfDays = &Survival_ShelfDay
 // Fall damage from the speed into the floor at touchdown (#263). On Terra (g 5.9): a 3 m drop is safe, 20 m takes
 // ~79, 30 m ~108 (fatal); servo legs make ~6 m safe. A landing that would take 15 or less takes nothing (#536: minor
 // falls are ignored), so on Terra about 5 m is safe.
-void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills) {
+bool Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills, double* lastSoft) {
     const SkillState* sk = local ? &LocalSession().skills : skills;
     const float safe = (stats.servo ? 8.5f : 6.0f) * (sk ? (float)Skills_Stat(*sk, "fall_safe") : 1.0f); // servo legs soften landings; (#919) Athletics too
     constexpr float kGrace = 15.0f; // health points
     const float damage = (impactSpeed - safe) * 8.5f;
     // (#919) Athletics XP: a real drop (over 6 m/s: ~3 m on Terra) landed without harm, at most one every 10 s (no hopping).
-    static double lastSoft = -1e9;
-    if (local && damage <= kGrace && impactSpeed > 6.0f && SimTime() - lastSoft > 10.0 && gSkillEvent) { lastSoft = SimTime(); gSkillEvent("soft_landing", 1.0, Vector3{}); }
-    if (damage <= kGrace || survival.dead || survival.invulnerable) return; // (#1561: creative)
+    // Due: the local player's is paid here; a server's remote player's (lastSoft given, #3907) by the caller.
+    static double localLastSoft = -1e9;
+    double* last = local ? &localLastSoft : lastSoft;
+    const bool soft = last && damage <= kGrace && impactSpeed > 6.0f && SimTime() - *last > 10.0;
+    if (soft) *last = SimTime();
+    if (soft && local && gSkillEvent) gSkillEvent("soft_landing", 1.0, Vector3{});
+    if (damage <= kGrace || survival.dead || survival.invulnerable) return soft; // (#1561: creative)
     survival.health -= damage;
     survival.lastHarm = "fall";
     survival.lastFallSpeed = impactSpeed;
     survival.fallDamageTaken += damage;
     if (local) Audio_Play(Sfx::Error, 0.6f, 0.6f);
+    return soft;
 }
 void Survival_OnLanding(float impactSpeed) { Survival_OnLandingFor(survival, Suit_Stats(), impactSpeed, true); }
 
@@ -211,6 +221,7 @@ void Survival_RespawnFor(Scene& world, SurvivalState& survival, Player& player, 
     survival.vacuumTime = 0.0f;
     survival.heat = 0.0f; survival.heatWarned = false; // (#1472)
     survival.dead = false;
+    survival.status = StatusState{}; // death ends every effect: burn, poison, bleed, chill, frozen, shock
     player.flyMode = false; // otherwise the free-fly camera would put the player back where they died
     // Wake on your bed if it still stands (#800), else at the start, at rest with the ground there (spawnOn / placeAt set
     // the velocity to the surface's: nothing of the fall or flight that killed you carries over).
@@ -246,7 +257,7 @@ bool Survival_SetBedFor(SurvivalState& survival, const Planetoid& body, const Pl
     survival.bedCell[0] = o.x; survival.bedCell[1] = o.y; survival.bedCell[2] = o.z;
     if (local) {
         GameUI_Toast(same ? "This is already your bed" : "Spawn set: you will wake at this bed");
-        if (!same) Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+        if (!same) Audio_Play(Sfx::BedSet, 0.4f, 0.8f);
     }
     return true;
 }
@@ -274,6 +285,16 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
     const Vector3 feetPlot = { cx * kCellSize, (top + 1) * kCellSize + 0.02f, cz * kCellSize };
     renderFeet = body->toWorld(plot->toBody(feetPlot));
     return true;
+}
+
+float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, const ArmourWorn& worn) {
+    const float drain = ventGas || caveGas == (uint8_t)CaveGasKind::CO2 ? 3.0f : caveGas == (uint8_t)CaveGasKind::Methane ? 1.5f : 1.0f;
+    return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
+}
+int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn) { return std::max(stats.heat, Armour_Totals(worn).heat); }
+bool Survival_VacuumRated(const SuitStats& stats, const ArmourWorn& worn) { return stats.vacuum || Armour_Totals(worn).vacuum; }
+float Survival_ColdShare(const SuitStats& stats, const ArmourWorn& worn) { // (#3668) the smaller of the suit's share and worn armour's capped coldShare (floor 0.5, never immunity)
+    return std::min(stats.cold, Armour_Totals(worn).coldShare);
 }
 
 // #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
@@ -318,7 +339,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         const CaveGasKind caveGas = CaveGas_At(world, player.nearest, head); // (#1472) a cave's gas pocket
         survival.caveGas = (uint8_t)caveGas;
         survival.inGas = ventGas || caveGas != CaveGasKind::None;
-        const float gasDrain = ventGas || caveGas == CaveGasKind::CO2 ? 3.0f : caveGas == CaveGasKind::Methane ? 1.5f : 1.0f;
+        const float gasDrain = Survival_GasDrain(ventGas, survival.caveGas, stats, survival.worn); // (#3668)
         // (#1472) A methane blast near this player (the authority's step; clients take the health the host sends).
         if (Net_IsAuthority()) {
             if (const float blast = CaveGas_BlastDamage(head, survival.lastGasBlast); blast > 0.0f) {
@@ -331,12 +352,11 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         survival.breathable = atm.enabled && Vector3Distance(pr, atm.centre) < atm.radius + survival.breathableAltitude && !IsUnderwater(world, head) && !survival.inGas;
         // Vacuum (outside the air): a suit not rated for it holds 60 s, then it hurts (4 a second).
         survival.inVacuum = !(atm.enabled && Vector3Distance(pr, atm.centre) < atm.radius + survival.breathableAltitude);
-        if (survival.inVacuum && !stats.vacuum) { survival.vacuumTime += dt; if (survival.vacuumTime > 60.0f) { survival.health -= 4.0f * std::min(dt, survival.vacuumTime - 60.0f); survival.lastHarm = "vacuum"; } }
+        if (survival.inVacuum && !Survival_VacuumRated(stats, survival.worn)) { survival.vacuumTime += dt; if (survival.vacuumTime > 60.0f) { survival.health -= 4.0f * std::min(dt, survival.vacuumTime - 60.0f); survival.lastHarm = "vacuum"; } }
         else survival.vacuumTime = 0.0f;
         if ((local && Rocket_Boarded())) { survival.vacuumTime = 0.0f; survival.inVacuum = false; } // inside a pressurised hull, out of air
         // (#1275) In a sealed room of a station: air to breathe and no vacuum clock. A wall missing or destroyed makes it no room.
-        if (player.nearest && Station_Is(*player.nearest) && !survival.inGas &&
-            Station_Pressurised(*player.nearest, player.position + DVec3(player.up) * (double)player.eyeHeight)) {
+        if (!survival.inGas && Station_BreathableAt(player.position + DVec3(player.up) * (double)player.eyeHeight)) {
             survival.breathable = true;
             survival.inVacuum = false;
             survival.vacuumTime = 0.0f;
@@ -372,7 +392,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     if (in.hit(Act::Headlamp)) {
         if (survival.power > 0.0f || (local && ship.piloted)) {
             survival.headlamp = !survival.headlamp;
-            if (local) Audio_Play(Sfx::Build, 0.25f, survival.headlamp ? 1.8f : 1.5f);
+            if (local) Audio_Play(Sfx::Headlamp, 0.25f, survival.headlamp ? 1.8f : 1.5f);
         } else if (local) GameUI_Toast(stats.powered ? "No suit power for the headlamp" : "The headlamp needs suit power: fit a battery pack (LV)");
     }
     if (survival.oxygen <= 0.0f) { survival.health -= survival.suffocationDamagePerSec * dt; survival.lastHarm = "suffocation"; }
@@ -395,7 +415,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         const SkillState* sk = local ? &LocalSession().skills : skills; // (#919) Survival's perks stack with the suit's (#5539: a remote's own)
         float drain = survival.foodDrainPerSec * (active ? 1.6f : 1.0f) * stats.food * (sk ? (float)Skills_Stat(*sk, "hunger") : 1.0f) * Difficulty_HungerScale();
         const float T = survival.temperature;
-        if (!std::isnan(T) && T < 5.0f) drain *= 1.0f + stats.cold * (sk ? (float)Skills_Stat(*sk, "cold") : 1.0f) * (5.0f - T) / 15.0f; // insulation, the regulator
+        if (!std::isnan(T) && T < 5.0f) drain *= 1.0f + Survival_ColdShare(stats, survival.worn) * (sk ? (float)Skills_Stat(*sk, "cold") : 1.0f) * (5.0f - T) / 15.0f; // insulation, the regulator, worn armour (#3668)
         if (SimTime() < survival.sickUntil) drain *= 2.0f;
         if (!survival.inLifeSupport) survival.food = std::max(0.0f, survival.food - drain * dt);
         if (survival.food <= 0.0f) { survival.health -= survival.starvationDamagePerSec * dt; survival.lastHarm = "starvation"; }
@@ -408,11 +428,12 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
             depth = pf->radius + pf->elevation(Vector3Normalize(p.toFloat())) - (float)p.length();
         }
         survival.heatLevel = Survival_HeatLevel(depth, survival.temperature);
-        survival.heat = Survival_HeatStep(survival.heat, survival.heatLevel, stats.heat, dt);
+        const int heatRating = Survival_HeatRating(stats, survival.worn);
+        survival.heat = Survival_HeatStep(survival.heat, survival.heatLevel, heatRating, dt);
         if (survival.heat >= 100.0f) { survival.health -= kHeatDamagePerSec * dt; survival.lastHarm = "heat"; }
         if (survival.heat >= 50.0f && !survival.heatWarned) {
             survival.heatWarned = true;
-            if (local) { GameUI_Toast(survival.heatLevel - stats.heat >= 2 ? "Heat: the suit can't stand this - get higher, fast" : "Heat building up: the suit can't stand this depth"); Audio_Play(Sfx::Error, 0.4f); }
+            if (local) { GameUI_Toast(survival.heatLevel - heatRating >= 2 ? "Heat: the suit can't stand this - get higher, fast" : "Heat building up: the suit can't stand this depth"); Audio_Play(Sfx::Error, 0.4f); }
         } else if (survival.heat < 25.0f) survival.heatWarned = false;
     }
 
@@ -454,11 +475,14 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
     const bool flash = warn && fmodf((float)GetTime(), 0.8f) < 0.4f;
     DrawRectangle(x, y, (int)(w * value / 100.0f), bh, flash ? Ui().bad : c);
     DrawRectangleLines(x, y, w, bh, Fade(RAYWHITE, 0.4f));
-    DrawText(TextFormat("%s %3.0f", label, value), x + (int)(6 * hudS), y + (int)hudS, (int)(14 * hudS), RAYWHITE);
+    const char* text = TextFormat("%s %3.0f", label, value);
+    const int tx = x + (int)(6 * hudS), ty = y + (int)hudS, size = (int)(14 * hudS), edge = std::max(1, (int)hudS);
+    for (const Vector2& o : UiCue_LabelShadowOffsets()) DrawText(text, tx + (int)o.x * edge, ty + (int)o.y * edge, size, UiCue_LabelShadow()); // (#5306)
+    DrawText(text, tx, ty, size, RAYWHITE);
 }
 
 bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
-int Survival_HudHeatRating() { return Potion_Suit(Potion_Local(), Suit_Stats()).heat; } // (#3668) the rating the survival step uses
+int Survival_HudHeatRating() { return Survival_HeatRating(Potion_Suit(Potion_Local(), Suit_Stats()), LocalSession().survival.worn); } // (#3668) the rating the survival step uses
 SuitStats Survival_HudSuit() { return Potion_Suit(Potion_Local(), Suit_Stats()); } // (#5294) the figures the survival step uses
 
 void Survival_DrawHUD() {
@@ -492,7 +516,8 @@ void Survival_DrawHUD() {
         const int band = survival.tempBand; // (#1099: with hysteresis, not the raw 5 C / 35 C edges)
         const Color tc = band < 0 ? Color{ 130, 190, 255, 255 } : band > 0 ? Color{ 255, 140, 70, 255 } : Fade(RAYWHITE, 0.8f);
         const SuitStats st = Survival_HudSuit();
-        const char* note = band < 0 ? (st.cold <= 0.0f ? "  cold: regulated" : st.cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (heatRating >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
+        const float cold = Survival_ColdShare(st, survival.worn); // (#3668) worn cold_share armour counts in the note, as in the hunger drain
+        const char* note = band < 0 ? (cold <= 0.0f ? "  cold: regulated" : cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (heatRating >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
         DrawText(TextFormat("%.0f C%s", T, note), x + std::max(wO2, wPwr) + (int)(20 * s), y + (int)(68 * s), (int)(16 * s), tc);
     }
     const int tx = x + std::max(wO2, wPwr) + (int)(20 * s), fs = (int)(16 * s);
@@ -501,7 +526,7 @@ void Survival_DrawHUD() {
     else if (survival.inGas) DrawText("TOXIC GAS", tx, y + (int)(2 * s), fs, Fade({ 170, 220, 80, 255 }, 0.9f));
     else if (survival.breathable && showO2) DrawText("BREATHABLE AIR", tx, y + (int)(2 * s), fs, Fade(SKYBLUE, 0.7f));
     else if (survival.inVacuum) {
-        if (Suit_Stats().vacuum) DrawText("VACUUM: suit rated", tx, y + (int)(2 * s), fs, Fade(SKYBLUE, 0.7f));
+        if (Survival_VacuumRated(Survival_HudSuit(), survival.worn)) DrawText("VACUUM: suit rated", tx, y + (int)(2 * s), fs, Fade(SKYBLUE, 0.7f));
         else { const bool flash = survival.vacuumTime > 50.0f && fmodf((float)GetTime(), 0.6f) < 0.3f; DrawText(survival.vacuumTime < 60.0f ? TextFormat("VACUUM: suit not rated, %.0f s", 60.0f - survival.vacuumTime) : "VACUUM: suit failing - get to air or a cockpit", tx, y + (int)(2 * s), fs, flash ? RED : ORANGE); }
     }
     if (survival.dead) {
@@ -605,6 +630,8 @@ namespace {
 
 void Objectives_MarkVisitedBody(int i) { Q().visitedBodies.insert(i); }
 
+int HostQuestTeam(); // defined below, before the QuestBook_* mutators
+
 void Objectives_Update(Scene& world) {
     if (Rocket_Telemetry(world).periapsis > kRocketOrbitAltitude && Rocket_Boarded()) Q().reachedOrbit = true;
     // Visiting: within 2 radii of any body other than the start one.
@@ -620,13 +647,29 @@ void Objectives_Update(Scene& world) {
             index++;
         }
     }
+    if (const int team = HostQuestTeam()) { // (#2358) the host's orbit/visits count for its team too
+        QuestBookState& tb = TeamQuests_Book(team);
+        tb.reachedOrbit = tb.reachedOrbit || Q().reachedOrbit;
+        tb.visitedBodies.insert(Q().visitedBodies.begin(), Q().visitedBodies.end());
+        tb.visitedMoon = tb.visitedMoon || Q().visitedMoon;
+        tb.visitedRing = tb.visitedRing || Q().visitedRing;
+    }
     QuestBook_Update();
 }
 
 QuestBookState& QuestBook_LocalState() { return localBook; }
 void QuestBook_Select(QuestBookState* b) { book = b ? b : &localBook; }
 QuestBookState& QuestBook_Selected() { return Q(); }
-void QuestBook_NotePlaced(const std::string& item) { Q().placed.insert(item); }
+// (#2358) A listen host's own events also count for its team: the team id when the local book is selected on a
+// host, else 0 (a TeamQuests_* call selects a team book, so this never re-mirrors; single player has no host).
+int HostQuestTeam() {
+    if (Headless() || gNetRole != NetRole::Host || &QuestBook_Selected() != &QuestBook_LocalState()) return 0;
+    return Teams_Of(PlayerId_Local());
+}
+void QuestBook_NotePlaced(const std::string& item) {
+    Q().placed.insert(item);
+    if (const int team = HostQuestTeam()) TeamQuests_NotePlaced(team, item);
+}
 // (#1728) Only what some "get" asks for, and only up to the most it asks: a factory finishes thousands of crafts, and every
 // change to a team's book is resent to its members.
 double QuestBook_MadeCap(const std::string& item) {
@@ -639,7 +682,7 @@ double QuestBook_MadeCap(const std::string& item) {
     caps[item] = cap;
     return cap;
 }
-void QuestBook_NoteMade(const std::string& item, double n) {
+void QuestBook_NoteMade(const std::string& item, double n, bool fromFactory) {
     if (n <= 0.0) return;
     // (#3771) a7/a8: a jar filled (the mana siphon), a draught brewed (the cauldron). AtLeast: a met count never changes again.
     if (item.rfind("jar_", 0) == 0) QuestBook_AtLeast("arcane_jar", 1.0);
@@ -647,10 +690,17 @@ void QuestBook_NoteMade(const std::string& item, double n) {
     const double cap = QuestBook_MadeCap(item);
     double& m = Q().made[item];
     if (m < cap) m = std::min(cap, m + n);
+    if (!fromFactory) if (const int team = HostQuestTeam()) TeamQuests_Made(team, item, n); // (#2358) factory output: Host_Start credits the claim's team only
 }
 bool QuestBook_Met(const std::string& kind, const std::string& target, double n) { Task t; t.kind = kind; t.target = target; t.n = n; return TaskMet(t); }
-void QuestBook_Count(const std::string& event, double n) { Q().counts[event] += n; }
-void QuestBook_AtLeast(const std::string& event, double v) { double& c = Q().counts[event]; c = std::max(c, v); }
+void QuestBook_Count(const std::string& event, double n) {
+    Q().counts[event] += n;
+    if (const int team = HostQuestTeam()) TeamQuests_Count(team, event, n);
+}
+void QuestBook_AtLeast(const std::string& event, double v) {
+    double& c = Q().counts[event]; c = std::max(c, v);
+    if (const int team = HostQuestTeam()) TeamQuests_AtLeast(team, event, v);
+}
 double QuestBook_CountOf(const std::string& event) { auto it = Q().counts.find(event); return it == Q().counts.end() ? 0.0 : it->second; }
 int QuestBook_Tier() { return Q().tier; }
 void QuestBook_SetTier(int t) { Q().tier = std::max(0, t); }
@@ -741,6 +791,7 @@ void QuestBook_Save(FILE* f) {
     // (#1881) by name: the map is unordered, and a save loaded and saved again wrote its lines in another order
     const auto& got = Q().ownObtained ? Q().obtained : inventory.obtained;
     for (const auto& kv : std::map<std::string, double>(got.begin(), got.end())) if (kv.second > 0.0) fprintf(f, "obtained %s %.2f\n", kv.first.c_str(), kv.second);
+    for (int b : Q().visitedBodies) fprintf(f, "quest_body %d\n", b); // (#1844)
     fprintf(f, "quest_flags %d %d %d\n", Q().reachedOrbit ? 1 : 0, Q().visitedMoon ? 1 : 0, Q().visitedRing ? 1 : 0);
     for (const auto& kv : Q().counts) fprintf(f, "quest_count %s %.2f\n", kv.first.c_str(), kv.second);
     QuestTree_Save(f);
@@ -756,6 +807,7 @@ bool QuestBook_LoadLine(const char* tok, FILE* f) {
         if (fscanf(f, " %d %d", &i, &k) == 2 && i >= 0 && i < (int)tiers.size() && k >= 0 && k < (int)tiers[i].tasks.size()) Q().tasksDone.insert({ i, k });
         return true;
     }
+    if (strcmp(tok, "quest_body") == 0) { int b = 0; if (fscanf(f, " %d", &b) == 1) Q().visitedBodies.insert(b); return true; } // (#1844)
     if (strcmp(tok, "placed") == 0) { if (fscanf(f, " %63s", id) == 1) Q().placed.insert(id); return true; }
     if (QuestTree_LoadLine(tok, f)) return true;
     if (strcmp(tok, "quest_count") == 0) { double n = 0; if (fscanf(f, " %63s %lf", id, &n) == 2) Q().counts[id] = n; return true; }
@@ -793,6 +845,20 @@ static int DrawWrapped(const std::string& text, int x, int y, int chars, int siz
 namespace { std::vector<std::pair<int, int>> pins; }
 const std::vector<std::pair<int, int>>& QuestBook_Pins() { return pins; }
 bool QuestBook_Pinned(int tier, int task) { return std::find(pins.begin(), pins.end(), std::make_pair(tier, task)) != pins.end(); }
+std::string QuestBook_PinnedNeed(const std::string& item, double kept) {
+    for (const auto& [t, k] : pins) {
+        if (k >= QuestBook_TaskCount(t) || QuestBook_TaskDone(t, k)) continue;
+        const Task& task = tiers[t].tasks[k];
+        if (task.kind != "get" && task.kind != "place") continue;
+        const double n = task.kind == "get" ? task.n : 1.0;
+        bool needs = task.kind == "get" && ItemMatches(task.target, item) && n > kept;
+        for (const Recipe& r : itemDB.recipes())
+            if (!needs && r.output == task.target)
+                for (const auto& in : r.inputs) needs = needs || (ItemMatches(in.first, item) && in.second * std::ceil(n / std::max(1, r.outputCount)) > kept);
+        if (needs) return task.text;
+    }
+    return "";
+}
 bool QuestBook_Pin(int tier, int task, bool on) {
     const auto it = std::find(pins.begin(), pins.end(), std::make_pair(tier, task));
     if (!on) { if (it != pins.end()) pins.erase(it); return true; }
@@ -862,9 +928,20 @@ bool Survival_IsUsable(const std::string& id) { return id == "oxygen_canister" |
 // #337: using an item - the local player's (a client process asks the server instead: its inventory and vitals are the
 // server's; nothing changes here until the server's deltas come back), or a remote player's on a server (local false: no
 // UI, sounds or quests).
+// (#3361) Food a campfire makes: what the Cooking perk food_value counts.
+static bool IsCooked(const std::string& id) {
+    for (const Factory::RecipeInfo& r : Factory::RecipeList())
+        if (r.machine == PartType::Campfire && !r.out.empty() && r.out[0].first == id) return Survival_IsFood(id);
+    return false;
+}
 bool Survival_UseItem(const std::string& id) {
-    if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") { gSurvivalUseRequest(id); return true; }
-    return Survival_UseItemFor(id, survival, inventory, Suit_Stats(), true);
+    if (gNetRole == NetRole::Client && id == "map_fragment") return Structures_ReadFragment(); // (#1692) a client's discovery is its own: reveal locally, not consumed, no request
+    if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") {
+        LoadFoods(); // a cure food clears the client's own copy at once: the host cures its copy, MsgVitals has no status
+        const auto it = foods.find(id);
+        if (it != foods.end() && it->second.cure && survival.status.poison > 0.0f) Status_CurePoison(survival.status);
+        gSurvivalUseRequest(id); return true; }
+    return Survival_UseItemFor(id, survival, inventory, Suit_Stats(), true, (float)Skills_Stat(LocalSession().skills, "food_value"));
 }
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team) {
     if (inventory.count(id) <= 0) return 0;
@@ -872,7 +949,7 @@ int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchSt
     if (take > 0) inventory.remove(id, 1);
     return take;
 }
-bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local) {
+bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local, float cookedScale) {
     if (MagicDiscovery_IsPage(id)) return local && MagicDiscovery_ReadPage(); // (#1250) the First Sight page: read it (a server's players: with the magic multiplayer step)
     if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: the UseItem case drinks, #5327)
     if (id == "map_fragment") return local && Structures_ReadFragment(); // (#1692) a reusable pointer: the fragment is NOT consumed (a server's players: with the multiplayer step, as #1250)
@@ -883,7 +960,7 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
         const int take = Survival_ReadNoteFor(id, inventory, Research_Team(ResearchTab_Team()));
         if (take <= 0) { GameUI_Toast("This note teaches no more: your team has all it can from it"); Audio_Play(Sfx::Error, 0.4f); return false; }
         GameUI_Toast(("Your notes on " + Research_Find(noteNode)->name + ": " + std::to_string(take) + " research unit" + (take == 1 ? "" : "s")).c_str());
-        Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+        Audio_Play(Sfx::NoteRead, 0.5f, 0.9f);
         return true;
     }
     if (id == "repair_kit") { // mends the most damaged part of the rocket in reach (rocket.h)
@@ -896,7 +973,7 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
         // (#1374) A curing herb is eaten even when full while poisoned: the cure is the point.
         const bool curing = food.cure && survival.status.poison > 0.0f;
         if ((survival.food < 98.0f || curing) && inventory.remove(id, 1)) {
-            survival.food = std::min(100.0f, survival.food + food.value);
+            survival.food = std::min(100.0f, survival.food + food.value * (IsCooked(id) ? cookedScale : 1.0f)); // (#3361)
             if (food.cure) {
                 if (curing && local) GameUI_Toast("The poison fades");
                 Status_CurePoison(survival.status);
@@ -911,19 +988,25 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
         return false;
     }
     if (id == "oxygen_canister") {
-        if (survival.oxygen < 99.0f && inventory.remove("oxygen_canister", 1)) { survival.oxygen = std::min(100.0f, survival.oxygen + 50.0f); if (local) Audio_Play(Sfx::Pickup); return true; }
+        if (survival.oxygen < 99.0f && inventory.remove("oxygen_canister", 1)) { survival.oxygen = std::min(100.0f, survival.oxygen + 50.0f); if (local) Audio_Play(Sfx::ItemUse); return true; }
     } else if (id == "power_cell") {
         if (!stats.powered) { if (local) GameUI_Toast("A power cell needs a battery pack in the suit (#217)"); if (local) Audio_Play(Sfx::Error, 0.4f); return false; }
         // Don't waste a cell on a full store (ship while piloting, otherwise the suit).
         const bool full = survival.power >= 99.0f;
         if (!full && inventory.remove("power_cell", 1)) {
             survival.power = std::min(100.0f, survival.power + 50.0f);
-            if (local) Audio_Play(Sfx::Pickup);
+            if (local) Audio_Play(Sfx::ItemUse);
             return true;
         }
     }
     if (local) Audio_Play(Sfx::Error, 0.4f);
     return false;
+}
+
+bool Survival_ApplySickFlag(SurvivalState& survival, bool sick) {
+    if (!sick || SimTime() < survival.sickUntil) return false; // already sick locally: a repeat vitals must not extend the window
+    survival.sickUntil = (float)SimTime() + 60.0f; // the same 60 s the raw-meat eat starts (above)
+    return true;
 }
 
 // (#1199) --tier-report <save>: each quest book's tier clock in a world save (single player: one; a server: one per team).
@@ -950,6 +1033,7 @@ int QuestBook_TierReport(const char* path) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1099): the temperature readout does not flicker at the cold edge ----
 #include "unit_helpers.h"
+#include "../engine/itemdata.h" // (#3668) ItemData::Set in the ColdShare test
 
 TEST(Survival, VitalsHiddenByTheirSetting) {
     EXPECT_TRUE(Survival_VitalsShown()) << "the vitals bars show by default";
@@ -957,6 +1041,20 @@ TEST(Survival, VitalsHiddenByTheirSetting) {
     EXPECT_FALSE(Survival_VitalsShown()) << "the Interface tab's toggle hides the vitals bars";
     settings.showVitals = true;
     EXPECT_TRUE(Survival_VitalsShown());
+}
+
+TEST(Survival, SickFlagFromServerStartsTheSixtySecondWindow) {
+    SurvivalState s;
+    EXPECT_FALSE(Survival_ApplySickFlag(s, false)) << "not sick: nothing starts";
+    EXPECT_EQ(s.sickUntil, 0.0f);
+    ASSERT_TRUE(Survival_ApplySickFlag(s, true)) << "the sick flag starts the window";
+    EXPECT_GT(s.sickUntil, (float)SimTime());
+    EXPECT_LT(s.sickUntil, (float)SimTime() + 61.0f);
+    const float until = s.sickUntil;
+    EXPECT_FALSE(Survival_ApplySickFlag(s, true)) << "a repeat vitals while sick must not extend it";
+    EXPECT_EQ(s.sickUntil, until);
+    s.sickUntil = 0.0f; // window over: a fresh flag starts a new one
+    EXPECT_TRUE(Survival_ApplySickFlag(s, true));
 }
 
 // (#1692) The map fragment is usable and reading it does not consume it.
@@ -997,6 +1095,24 @@ TEST(Survival, TheFeltTemperatureEasesAndItsBandDoesNotFlickerAtTheEdge) {
     // No air (vacuum, above the air): none.
     Survival_FeelTemperature(s, NAN, 1.0f / 60.0f);
     EXPECT_TRUE(std::isnan(s.temperature));
+}
+
+ // (#3668) Worn cold_share armour slows the cold's extra hunger, capped at 0.5; suit insulation (0.4) and the regulator (0) still win.
+TEST(Survival, ColdShareArmourCapsButNeverBeatsTheSuit) {
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    Armour_Dress(w, "leather");
+    SuitStats plain;
+    EXPECT_FLOAT_EQ(Survival_ColdShare(plain, w), 1.0f) << "plain suit, plain armour";
+    w.data[0] = ItemData::Set(w.data[0], "a", "cold_share:200");
+    EXPECT_NEAR(Survival_ColdShare(plain, w), 0.8f, 1e-4f) << "one piece slows it";
+    w.data[1] = ItemData::Set(w.data[1], "a", "cold_share:200");
+    w.data[2] = ItemData::Set(w.data[2], "a", "cold_share:200");
+    EXPECT_NEAR(Survival_ColdShare(plain, w), 0.5f, 1e-4f) << "three pieces stop at the cap and still cost something";
+    SuitStats insulated = plain; insulated.cold = 0.4f;
+    EXPECT_NEAR(Survival_ColdShare(insulated, w), 0.4f, 1e-4f) << "insulation beats the armour cap";
+    SuitStats regulated = plain; regulated.cold = 0.0f;
+    EXPECT_FLOAT_EQ(Survival_ColdShare(regulated, w), 0.0f) << "the regulator stays full immunity";
 }
 
 // (#5294) The HUD's cold note reads the suit with potions on it, as hunger does: a Hearth draught regulates the cold.
@@ -1106,7 +1222,60 @@ TEST(Survival, BitterrootCuresPoisonEvenWhenFull) {
     EXPECT_GT(s.status.poison, 0.0f);
 }
 
+// (#5861) A joined client clears its own poison when eating bitterroot, before the UseItem request reaches the host.
+TEST(Survival, ClientBitterrootCuresLocalCopy) {
+    UnitTest::EnsureItemDB();
+    const NetRole was = gNetRole; gNetRole = NetRole::Client;
+    const SurvivalState saved = survival;
+    std::string requested;
+    gSurvivalUseRequest = [&](const std::string& id) { requested = id; };
+    survival.status = StatusState{}; Status_Apply(survival.status, StatusKind::Poison);
+    ASSERT_GT(survival.status.poison, 0.0f);
+    EXPECT_TRUE(Survival_UseItem("bitterroot"));
+    EXPECT_EQ(requested, "bitterroot");
+    EXPECT_EQ(survival.status.poison, 0.0f);
+    gSurvivalUseRequest = nullptr; survival = saved; gNetRole = was;
+}
+
+// (#1692) A joined client's map_fragment reveals on the client: no UseItem request reaches the host (which would refuse it, local=false).
+TEST(Survival, ClientMapFragmentRevealsLocally) {
+    UnitTest::EnsureItemDB();
+    const NetRole was = gNetRole; gNetRole = NetRole::Client;
+    std::string requested;
+    gSurvivalUseRequest = [&](const std::string& id) { requested = id; };
+    Survival_UseItem("map_fragment"); // (no world in the test: the reveal returns false, but it must not ask the host)
+    EXPECT_TRUE(requested.empty()) << "map_fragment must not be sent as a UseItem request";
+    gSurvivalUseRequest = nullptr; gNetRole = was;
+}
+
+// (#5861) Respawn clears every status effect (empty Scene: the start path).
+TEST(Survival, RespawnClearsAllStatus) {
+    Scene& world = UnitTest::FieldOnlyScene(); // empty: no objects, so the start path runs
+    SurvivalState s; Player p;
+    s.health = 0.0f; s.dead = true;
+    s.status.burn = 2.0f; s.status.poison = 3.0f; s.status.bleed = 4.0f; s.status.bleedStacks = 2;
+    s.status.chill = 1.0f; s.status.chillStacks = 2; s.status.frozen = 1.0f; s.status.interrupted = true;
+    Survival_RespawnFor(world, s, p, false);
+    EXPECT_EQ(s.health, 100.0f);
+    EXPECT_FALSE(s.dead);
+    EXPECT_FALSE(s.status.any());
+    EXPECT_EQ(s.status.bleedStacks, 0); EXPECT_EQ(s.status.chillStacks, 0); EXPECT_FALSE(s.status.interrupted);
+}
+
 // (#1614) Every research node of the shipped table has a note item in items.txt.
+// (#3361) food_value raises what a campfire's food fills, nothing else.
+TEST(Survival, CookingPerkFillsMoreFromCookedFood) {
+    SurvivalState s;
+    Inventory inv;
+    const SuitStats stats = Suit_StatsOf(SuitState{});
+    inv.add("cooked_meat", 1); inv.add("berries", 1);
+    s.food = 10.0f;
+    ASSERT_TRUE(Survival_UseItemFor("cooked_meat", s, inv, stats, false, 1.5f));
+    EXPECT_NEAR(s.food, 10.0f + 30.0f * 1.5f, 1e-3);
+    ASSERT_TRUE(Survival_UseItemFor("berries", s, inv, stats, false, 1.5f));
+    EXPECT_NEAR(s.food, 55.0f + 4.0f, 1e-3);
+}
+
 TEST(Survival, EveryResearchNodeHasANoteItem) {
     UnitTest::EnsureItemDB();
     ASSERT_TRUE(Research_Load());
@@ -1160,6 +1329,55 @@ TEST(Survival, ARemotePlayersNoteGrantsTheirTeamAndStaysAtTheCap) {
     EXPECT_EQ(inv.count(kNote), 1) << "a refused note is kept";
     EXPECT_EQ(theirs.progress["wire_drawing"], 5);
     Research_Reset();
+}
+
+// (#2358) A host's own events count once in the local book and once in its team's; offline, the team gets nothing.
+TEST(Survival, HostLocalEventsMirrorIntoTeamBook) {
+    const NetRole before = gNetRole;
+    TeamQuests_Reset();
+    int team = Teams_Of(PlayerId_Local());
+    if (!team) team = Teams_CreateSolo(PlayerId_Local(), "Host");
+    QuestBook_Reset();
+    gNetRole = NetRole::Host;
+    QuestBook_Count("host_mirror_eat", 2.0);
+    QuestBook_NotePlaced("host_mirror_kiln");
+    QuestBook_AtLeast("host_mirror_pen", 3.0);
+    EXPECT_DOUBLE_EQ(QuestBook_CountOf("host_mirror_eat"), 2.0);
+    QuestBookState& tb = TeamQuests_Book(team);
+    EXPECT_DOUBLE_EQ(tb.counts["host_mirror_eat"], 2.0) << "the team's book sees the host's event";
+    EXPECT_EQ(tb.counts["host_mirror_pen"], 3.0);
+    EXPECT_TRUE(tb.placed.count("host_mirror_kiln"));
+    QuestBook_Count("host_mirror_eat", 1.0);
+    EXPECT_DOUBLE_EQ(tb.counts["host_mirror_eat"], 3.0) << "once per event, not twice";
+    gNetRole = NetRole::Offline;
+    QuestBook_Count("host_mirror_eat", 1.0);
+    EXPECT_DOUBLE_EQ(tb.counts["host_mirror_eat"], 3.0) << "offline: no mirror";
+    gNetRole = before;
+    TeamQuests_Reset();
+    QuestBook_Reset();
+}
+
+ // (#2358) Factory output must not mirror: Host_Start's gFactoryMade wrapper credits the plot's claim team, so a
+// factory-flagged NoteMade updates only the local book; hand-made output mirrors once; a headless host mirrors nothing.
+TEST(Survival, HostFactoryMadeCountsOnceNotThroughMirror) {
+    const NetRole before = gNetRole; const bool wasHeadless = gHeadless;
+    TeamQuests_Reset();
+    int team = Teams_Of(PlayerId_Local());
+    if (!team) team = Teams_CreateSolo(PlayerId_Local(), "Host");
+    QuestBook_Reset();
+    gNetRole = NetRole::Host; gHeadless = false;
+    QuestBook_NoteMade("fired_crucible", 1.0, true); // factory: local only, Host_Start's claim path does the team
+    QuestBookState& tb = TeamQuests_Book(team);
+    EXPECT_DOUBLE_EQ(tb.made["fired_crucible"], 0.0) << "factory output is not mirrored to the host's team";
+    EXPECT_DOUBLE_EQ(QuestBook_Selected().made["fired_crucible"], 1.0);
+    QuestBook_NoteMade("fired_crucible", 1.0); // hand-made: mirrors exactly once
+    EXPECT_DOUBLE_EQ(tb.made["fired_crucible"], 1.0);
+    gHeadless = true; // a dedicated server: no mirror at all
+    QuestBook_NoteMade("fired_crucible", 1.0);
+    EXPECT_DOUBLE_EQ(tb.made["fired_crucible"], 1.0);
+    gNetRole = before; gHeadless = wasHeadless;
+    TeamQuests_Reset();
+    QuestBook_Reset();
 }
 
 // (#1728) A "get" task counts the larger of what was obtained and what the book's machines finished, per item (a wildcard sums

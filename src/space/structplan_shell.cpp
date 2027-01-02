@@ -1,6 +1,7 @@
 // v2 shell builder (#3244 E7): walls once per shared line, plinth, module shells, windows, doors with trim.
 // Deterministic: integer maths only, no rand().
 #include "structplan.h"
+#include "support.h" // Support_FindUnsupported (#3728)
 #include "voxel.h" // Int3
 
 #include <algorithm>
@@ -102,7 +103,7 @@ bool SpExteriorBU(const StructPlan& p, const SpMass& m, const SpLayout& L, size_
 } // namespace
 
 bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayout& L,
-                             const std::vector<SpDoor>& doors, SpBuilt& out) {
+                             const std::vector<SpDoor>& doors, SpBuilt& out, const SiteBrief* brief) {
     const BuildingStyle* st = StructStyle_Get(p.culture);
     if (st == nullptr) return false;
     auto add = [&out](Part part, SpRole role) {
@@ -276,6 +277,11 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     const uint8_t winM = (uint8_t)std::max(0, BuildMaterialForItem(st->windowFrame.c_str()));
     const int bw = std::max(1, (st->windowW + u - 1) / u);
     const int sb = std::max(bw + 1, st->windowSpacing / u);
+    int winSpacing = sb; // brief.windows rescales the spacing only; empty keeps the style spacing
+    if (brief != nullptr) {
+        if (brief->windows == "low") winSpacing = sb * 2;
+        else if (brief->windows == "high") winSpacing = std::max(bw + 1, sb / 2);
+    }
     const int dl = std::min(levels - 1, (st->doorH + u - 1) / u); // reused by C20
     const int gw = std::max(1, (st->doorW + u - 1) / u);          // reused by C20
     const std::set<std::array<int, 3>> doorBus = SpDoorGapBUs(p, L, doors, gw);
@@ -295,7 +301,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 const int fixed = lineX ? (s == 0 ? R.y : R.y + R.h - 1) : (s == 2 ? R.x : R.x + R.w - 1);
                 const int o = lineX ? oX : oZ;
                 for (int t = 0; t + bw <= len; ++t) {
-                    if (t % sb != sb / 2) continue;
+                    if (t % winSpacing != winSpacing / 2) continue;
                     bool ok = true;
                     for (int u = 0; u < bw && ok; ++u) {
                         const int bx = lineX ? R.x + t + u : fixed;
@@ -701,9 +707,10 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
     if (!StructPlan_Parse(text, p, err)) { issues.push_back({ "V2", err }); return false; }
     const SpMass m = StructPlan_Mass(p, seed);
     const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+    out.culture = brief.culture; out.sizeClass = brief.size;
     std::vector<SpDoor> doors;
     StructPlan_DoorsV2(p, m, L, doors, issues);
-    const bool ok = StructPlan_BuildShellV2(p, m, L, doors, out);
+    const bool ok = StructPlan_BuildShellV2(p, m, L, doors, out, &brief);
     if (ok) {
         StructPlan_PropsV2(p, L, seed, brief, out); // (#3244 E11 C30) the room props on the built shell
         if (const BuildingStyle* rst = StructStyle_Get(p.culture)) StructPlan_ReliefV2(p, m, *rst, brief, out);
@@ -713,6 +720,17 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
         SpPad(out, kBuildPad); // (#3244 D0) after wear: the wear rubble and vines keep the pad too
     }
     return ok;
+}
+
+std::vector<int> StructPlan_UnsupportedParts(const SpBuilt& built) {
+    if (built.parts.empty()) return {};
+    int groundY = 1 << 30;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const Part& part : built.parts) {
+        Plot::Footprint(part, fp);
+        for (const auto& c : fp) groundY = std::min(groundY, c.first.y);
+    }
+    return Support_FindUnsupported(built.parts, groundY);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -761,6 +779,65 @@ TEST(StructShell, Skeleton) {
         }
     }
 }
+TEST(StructShell, UnsupportedOverhangInBuilt) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");
+    SpBuilt overhang;
+    overhang.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, oak }, Part{ PartType::Cube, { 0, 1, 0 }, 0, oak } };
+    for (int x = 1; x <= 11; ++x) overhang.parts.push_back(Part{ PartType::Cube, { x, 1, 0 }, 0, oak });
+    EXPECT_EQ(StructPlan_UnsupportedParts(overhang), (std::vector<int>{ 12 })); // x = 1..10 hold, the 11th falls
+    SpBuilt supported = overhang;
+    supported.parts.pop_back();
+    EXPECT_TRUE(StructPlan_UnsupportedParts(supported).empty());
+}
+
+TEST(StructShell, GalleryStylesUnsupportedCounts) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    int checked = 0;
+    for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(kindName);
+        ASSERT_TRUE(k != nullptr) << kindName;
+        for (const std::string& culture : k->cultures) {
+            if (StructStyle_Get(culture) == nullptr) continue;
+            SiteBrief brief;
+            brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = k->storeysMin;
+            SpBuilt out; std::vector<SpIssue> issues;
+            if (!StructPlan_BuildV2(brief, 3u, out, issues)) continue;
+            const std::vector<int> bad = StructPlan_UnsupportedParts(out);
+            ++checked;
+            int groundY = 1 << 30;
+            for (const Part& p : out.parts) { std::vector<std::pair<Int3, CellShape>> fp; Plot::Footprint(p, fp); for (const auto& c : fp) groundY = std::min(groundY, c.first.y); }
+            int atGround = 0, multiCell = 0;
+            std::map<int, int> byType;
+            std::map<std::string, int> byMaterial;
+            std::map<int, int> byRole;
+            std::map<int, int> masonryByType;
+            static const char* kMasonry[] = { "Stone brick", "Granite brick", "Basalt brick", "Sandstone brick", "Limestone brick", "Marble brick", "Brick" };
+            for (int i : bad) {
+                byType[(int)out.parts[i].type]++;
+                const std::string matName = GetBuildMaterial((int)out.parts[i].material).name;
+                byMaterial[matName]++;
+                if (i < (int)out.roles.size()) byRole[(int)out.roles[i]]++;
+                for (const char* m : kMasonry) if (matName == m) { masonryByType[(int)out.parts[i].type]++; break; }
+                std::vector<std::pair<Int3, CellShape>> fp; Plot::Footprint(out.parts[i], fp);
+                if ((int)fp.size() > 1) ++multiCell;
+                for (const auto& c : fp) if (c.first.y == groundY) ++atGround;
+            }
+            printf("support %s %s unsupported %zu of %zu parts atGround %d multiCell %d types", kindName, culture.c_str(), bad.size(), out.parts.size(), atGround, multiCell);
+            for (const auto& kv : byType) printf(" %d:%d", kv.first, kv.second);
+            printf(" byMaterial");
+            for (const auto& kv : byMaterial) printf(" %s:%d", kv.first.c_str(), kv.second);
+            printf(" byRole");
+            for (const auto& kv : byRole) printf(" %d:%d", kv.first, kv.second);
+            printf(" masonryByType");
+            for (const auto& kv : masonryByType) printf(" %d:%d", kv.first, kv.second);
+            printf("\n");
+            EXPECT_EQ(atGround, 0) << kindName << " " << culture; // a grounded part always has support
+        }
+    }
+    EXPECT_GT(checked, 0); // the sweep built something
+}
+
 TEST(StructShell, BuildV2AllKinds) {
     for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
         const StructKind* k = StructKind_Get(kindName); ASSERT_TRUE(k != nullptr) << kindName;
@@ -1745,5 +1822,46 @@ TEST(StructShell, ColonyStyleIsGridOne) {
     std::string err;
     ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, 1), p, err)) << err;
     EXPECT_EQ(SpUnit(p), 1);
+}
+TEST(StructShell, BriefWindowsDensity) {
+    auto countWindows = [](const std::string& windows, unsigned seed) {
+        SiteBrief brief;
+        brief.building = "hall"; brief.culture = "medieval"; brief.size = "small"; brief.storeys = 1;
+        brief.windows = windows;
+        SpBuilt out; std::vector<SpIssue> issues;
+        if (!StructPlan_BuildV2(brief, seed, out, issues)) return -1;
+        int n = 0;
+        for (SpRole r : out.roles) if (r == SpRole::Window) ++n;
+        return n;
+    };
+    for (unsigned seed = 0; seed < 10; ++seed) {
+        const int emptyCount = countWindows("", seed);
+        if (emptyCount <= 0) continue;
+        const int lowCount = countWindows("low", seed);
+        const int highCount = countWindows("high", seed);
+        EXPECT_GE(emptyCount, lowCount) << "seed " << seed;
+        EXPECT_GE(highCount, emptyCount) << "seed " << seed;
+        EXPECT_GT(highCount, lowCount) << "seed " << seed;
+        return;
+    }
+    FAIL() << "no seed 0..9 with windows for empty brief";
+}
+TEST(StructShell, BriefDecorLowSkipsDecor) {
+    auto decorCount = [](const std::string& decor, unsigned seed) {
+        SiteBrief brief;
+        brief.building = "hall"; brief.culture = "medieval"; brief.size = "small"; brief.storeys = 1;
+        brief.decor = decor;
+        SpBuilt out; std::vector<SpIssue> issues;
+        if (!StructPlan_BuildV2(brief, seed, out, issues)) return -1;
+        int n = 0;
+        for (const Part& part : out.parts) if (part.type == PartType::Decor || part.type == PartType::DecorTall) ++n;
+        return n;
+    };
+    bool medHasDecor = false;
+    for (unsigned seed = 0; seed < 20; ++seed) {
+        EXPECT_EQ(decorCount("low", seed), 0) << "seed " << seed;
+        if (decorCount("med", seed) > 0) medHasDecor = true;
+    }
+    EXPECT_TRUE(medHasDecor);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

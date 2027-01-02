@@ -9,6 +9,7 @@
 #include "tome.h" // (#1251)
 #include "focusbooks.h" // (#2595)
 #include "blueprint.h" // (#1886) the team libraries
+#include "textsafe.h"
 
 #include <algorithm>
 #include <cctype>
@@ -20,6 +21,14 @@ namespace {
     std::vector<TeamRecord> teams;
     std::string owner;
     TeamRecord* Find(int id) { for (TeamRecord& t : teams) if (t.id == id) return &t; return nullptr; }
+    // Cut to at most maxBytes without splitting a UTF-8 character: if the first dropped byte is a
+    // continuation byte (0x80-0xBF), the cut fell inside a character, so back up to its lead byte.
+    std::string Utf8Cut(const std::string& s, size_t maxBytes) {
+        if (s.size() <= maxBytes) return s;
+        size_t n = maxBytes;
+        while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) --n;
+        return s.substr(0, n);
+    }
 }
 
 std::string PlayerId_New() {
@@ -101,7 +110,10 @@ bool Teams_LoadLine(const char* tok, FILE* f, const std::string& localId) {
     if (strcmp(tok, "team") == 0) { // team <id> <colour hex> <name>
         int id = 0; unsigned colour = 0;
         if (fscanf(f, " %d %x %127s", &id, &colour, word) == 3 && id > 0 && !Find(id)) {
-            TeamRecord t; t.id = id; t.colour = colour & 0xFFFFFF; t.name = word;
+            // The live-rename rule (NameAcceptable, hostserver.cpp): a saved name that no longer passes falls back to the default.
+            const std::string name(word);
+            const bool acceptable = !name.empty() && name.size() <= 24 && TextSafe_Sanitize(name, TextKind::Name) == name && !TextSafe_HasProfanity(name);
+            TeamRecord t; t.id = id; t.colour = colour & 0xFFFFFF; t.name = acceptable ? name : "team";
             teams.push_back(t);
         }
         return true;
@@ -205,7 +217,7 @@ std::string Teams_OwnerOf(int id) {
     if (!t->owner.empty() && std::find(t->members.begin(), t->members.end(), t->owner) != t->members.end()) return t->owner;
     return t->members.empty() ? std::string() : t->members.front();
 }
-void Teams_SetName(int id, const std::string& name) { if (TeamRecord* t = Find(id)) t->name = name.empty() ? t->name : name.substr(0, 32); }
+void Teams_SetName(int id, const std::string& name) { if (TeamRecord* t = Find(id)) t->name = name.empty() ? t->name : Utf8Cut(name, 32); }
 
 int Teams_Move(const std::string& uuid, int id) {
     TeamRecord* to = Find(id);

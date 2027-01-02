@@ -3,6 +3,9 @@
 #include "buildtool.h"
 #include "factory.h"
 #include "gameui.h"
+#include "hostserver.h"
+#include "hotbar.h" // kHotbarSlots, for the hotbar rect the hint clears
+#include "menus.h" // settings.hudPos / showHotbar / showVitals for the hint's clearance
 #include "inventory.h"
 #include "player.h"
 #include "playerinput.h"
@@ -19,6 +22,7 @@
 #include <map>
 
 BeltToolNetEdit gBeltToolNetEdit;
+TubeFilterNetEdit gTubeFilterNetEdit;
 
 namespace {
 constexpr int kMaxRunSlots = 32 * 8;   // GUESS: a drag reaches at most 32 cells (16 m) along each axis
@@ -44,6 +48,7 @@ struct Drag {
     uint32_t plot = 0;
     CInt3 a, b;
     bool xFirst = true, reversed = false;
+    int tube = 0; // (#1695) the tube under the crosshair when RMB went down: a release without a drag opens its filter
     int lift = 0; // (#3997) cells the far end is raised (+) / lowered (-) below the start's layer: the bare wheel during the drag
 } drag;
 struct Hover {
@@ -162,7 +167,7 @@ std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot) {
         Plot::Footprint(part, fp);
         std::vector<CInt3> cells;
         for (const auto& [c, shape] : fp) cells.push_back({ c.x, c.y, c.z });
-        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material));
+        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material), PartFacing(part.orient));
         ports.insert(ports.end(), mine.begin(), mine.end());
     }
     return ports;
@@ -233,6 +238,9 @@ const char* BeltTool_ModeLabel(bool tubeMode) { return tubeMode ? "TUBE" : "BELT
 bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, std::string* why) {
     if (TubeMode()) { run.kind = ConduitKind::Tube; run.size = kTubeWidth; if (run.material.empty()) run.material = kTubeMaterial; }
     else { run.kind = ConduitKind::Belt; run.size = kBeltWidth; if (run.material.empty()) run.material = kBeltMaterial; }
+    // Raise a floor-layer tube by 1 slot (idempotent: already-raised runs have y % 8 == 1).
+    if (run.kind == ConduitKind::Tube && std::all_of(run.points.begin(), run.points.end(), [](CInt3 p) { return p.y % 8 == 0; }))
+        for (CInt3& p : run.points) p.y += 1; // 1 slot
     const ConduitPlaceResult res = BeltTool_Check(plot, run, BeltTool_Ground(body, plot));
     if (!res.ok) { if (why) *why = res.why; return false; }
     if (charge && ResearchGate_On() && !terrainTool.creative && !ResearchGate_PartAllowed(ResearchGate_Team(), PartType::Conveyor)) {
@@ -252,18 +260,71 @@ bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, st
         if (why) *why = "not a valid belt";
         return false;
     }
+    Host_BroadcastBelt(body, plot, plot.belts.back(), false); // (#5877) a host's own player: the clients hear it
     return true;
 }
 
 bool BeltTool_Remove(Planetoid& body, Plot& plot, int id, bool refund) {
-    (void)body;
     const auto it = std::find_if(plot.belts.begin(), plot.belts.end(), [id](const ConduitRun& b) { return b.id == id; });
     if (it == plot.belts.end()) return false;
     const int cost = BeltTool_Cost(*it);
     const std::string item = BeltTool_Item(*it);
+    const ConduitRun gone = *it;
     if (!plot.removeBelt(id)) return false;
+    Host_BroadcastBelt(body, plot, gone, true); // (#5877)
     // The items riding it come back through the factory's refunds (a removed run's items go to the plot's refundTo).
     if (refund && !terrainTool.creative) inventory.add(item, cost);
+    return true;
+}
+
+bool BeltTool_IsClick(CInt3 a, CInt3 b, int lift) { return lift == 0 && a.y == b.y && std::abs(a.x - b.x) <= 2 && std::abs(a.z - b.z) <= 2; }
+
+bool TubeFilter_Check(const Plot& plot, int runId, const std::vector<std::string>& filter, const std::function<bool(Vector3)>& inReach,
+                      const std::function<bool(Vector3)>& claimed, NetPartRefusal* why) {
+    auto refuse = [&](NetPartRefusal r) { if (why) *why = r; return false; };
+    const auto it = std::find_if(plot.belts.begin(), plot.belts.end(), [runId](const ConduitRun& r) { return r.id == runId; });
+    if (it == plot.belts.end() || it->kind != ConduitKind::Tube) return refuse(NetPartRefusal::NoPart);
+    if (filter.size() > (size_t)kTubeFilterMax) return refuse(NetPartRefusal::Kind);
+    for (size_t i = 0; i < filter.size(); ++i)
+        if (!itemDB.find(filter[i]) || IsWildcardItem(filter[i]) || std::find(filter.begin(), filter.begin() + (ptrdiff_t)i, filter[i]) != filter.begin() + (ptrdiff_t)i)
+            return refuse(NetPartRefusal::Kind);
+    // The run's centreline, a point a cell: a long tube is set from anywhere along it, but no point of it may be in another
+    // team's claim (the filter acts on the whole run).
+    bool reached = false;
+    for (size_t s = 0; s + 1 < it->points.size(); ++s) {
+        const CInt3 a = it->points[s], b = it->points[s + 1];
+        const int len = std::max({ std::abs(b.x - a.x), std::abs(b.y - a.y), std::abs(b.z - a.z) });
+        for (int t = 0;; t = std::min(t + 8, len)) {
+            const float k = len ? (float)t / (float)len : 0.0f;
+            const Vector3 at = plot.toBody({ (a.x + (b.x - a.x) * k) * kCellSize / 8.0f, (a.y + (b.y - a.y) * k) * kCellSize / 8.0f, (a.z + (b.z - a.z) * k) * kCellSize / 8.0f });
+            if (claimed && claimed(at)) return refuse(NetPartRefusal::Claim);
+            reached = reached || inReach(at);
+            if (t >= len) break;
+        }
+    }
+    return reached ? true : refuse(NetPartRefusal::Reach);
+}
+
+// This player's reach, as the host's (its slack).
+static std::function<bool(Vector3)> PlayerReach(Scene& world, const Planetoid& body) {
+    const Vector3 me = body.toLocalOf(player.position, world.renderOrigin);
+    const float reach = buildTool.reach + 2.5f;
+    return [me, reach, scale = body.scale](Vector3 at) { return Vector3Distance(at, me) * scale <= reach; };
+}
+
+bool TubeFilter_InReach(Scene& world, const Planetoid& body, const Plot& plot, const ConduitRun& run) {
+    return TubeFilter_Check(plot, run.id, {}, PlayerReach(world, body), nullptr, nullptr);
+}
+
+bool TubeFilter_Request(Scene& world, Planetoid& body, Plot& plot, int runId, const std::vector<std::string>& filter) {
+    if (gTubeFilterNetEdit) { gTubeFilterNetEdit(body, plot, runId, filter); return true; }
+    NetPartRefusal why = NetPartRefusal::NoPart;
+    if (!TubeFilter_Check(plot, runId, filter, PlayerReach(world, body), nullptr, &why)) {
+        GameUI_Toast(TextFormat("Can't set the filter: %s", NetPartRefusalText(why)));
+        return false;
+    }
+    plot.setRunFilter(runId, filter);
+    Host_BroadcastTubeFilter(body, plot, runId, filter); // (a host's own player: the clients hear it)
     return true;
 }
 
@@ -366,6 +427,8 @@ void Replan() {
     else { planned.kind = ConduitKind::Belt; planned.size = kBeltWidth; planned.material = kBeltMaterial; }
     planned.points = drag.reversed ? BeltTool_Plan(*planPlot, drag.b, drag.a, drag.xFirst, drag.lift != 0)
                                    : BeltTool_Plan(*planPlot, drag.a, drag.b, drag.xFirst, drag.lift != 0);
+    // A tube's occupied block is centred on its path, so a floor-layer path would dip into the ground cell below.
+    if (TubeMode()) for (CInt3& p : planned.points) p.y += 1; // 1 slot
     if (planned.points.size() < 2) { plannedCheck.why = "drag to lay a belt"; return; }
     plannedCheck = planBody ? BeltTool_Check(*planPlot, planned, BeltTool_Ground(*planBody, *planPlot)) : BeltTool_Check(*planPlot, planned, nullptr);
 }
@@ -374,7 +437,7 @@ void Replan() {
 bool BeltTool_Update(Scene& world, const PlayerInput& in) {
     // Ctrl/Alt+wheel on the conveyor: belts or the old cell conveyor (they work side by side until conveyors convert, #2052).
     if (buildTool.active && buildTool.part == (int)PartType::Conveyor && in.enabled && in.wheel != 0.0f
-        && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT))) {
+        && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || in.down(Act::AltMod))) { // Ctrl or the bound Alt (#1722)
         beltMode = !beltMode;
         drag = Drag{};
         GameUI_Toast(beltMode ? "Belts: drag RMB to lay a run" : "Cell conveyors (the old kind): RMB places one");
@@ -403,6 +466,13 @@ bool BeltTool_Update(Scene& world, const PlayerInput& in) {
         CInt3 e;
         if (DragEnd(world, *body, *dp, lo, ld, dir, e)) drag.b = e;
         Replan();
+        if (!in.down(Act::Secondary) && drag.tube && BeltTool_IsClick(drag.a, drag.b, drag.lift)) { // (#1695) a click on a tube
+            const int tube = drag.tube;
+            drag = Drag{};
+            planned = ConduitRun{};
+            GameUI_OpenTubeFilter(body->id, dp->id, tube);
+            return true;
+        }
         if (!in.down(Act::Secondary)) { // released: lay it
             const ConduitRun run = planned;
             const ConduitPlaceResult check = plannedCheck;
@@ -429,12 +499,15 @@ bool BeltTool_Update(Scene& world, const PlayerInput& in) {
     if (hover.on && in.hit(Act::Secondary)) {
         drag = Drag{};
         drag.on = true; drag.body = body->id; drag.plot = hover.plot->id; drag.a = hover.slot; drag.b = hover.slot;
+        if (TubeMode())
+            for (const ConduitRun& r : hover.plot->belts)
+                if (r.id == hover.belt && r.kind == ConduitKind::Tube) drag.tube = r.id;
         planPlot = hover.plot; planBody = body;
         return true;
     }
     if (hover.belt && in.hit(Act::Primary)) {
-        if (gBeltToolNetEdit) { gBeltToolNetEdit(*body, *hover.plot, ConduitRun{}, hover.belt); Audio_Play(Sfx::Dig, 0.5f, 1.3f); hover.belt = 0; return true; } // (#2054)
-        if (BeltTool_Remove(*body, *hover.plot, hover.belt, true)) Audio_Play(Sfx::Dig, 0.5f, 1.3f);
+        if (gBeltToolNetEdit) { gBeltToolNetEdit(*body, *hover.plot, ConduitRun{}, hover.belt); Audio_Play(Sfx::Dismantle, 0.5f, 1.3f); hover.belt = 0; return true; } // (#2054)
+        if (BeltTool_Remove(*body, *hover.plot, hover.belt, true)) Audio_Play(Sfx::Dismantle, 0.5f, 1.3f);
         hover.belt = 0;
         return true;
     }
@@ -466,6 +539,27 @@ void DrawRun(const ConduitRun& run, Color fill, Color edge, bool cross) {
     constexpr float kPad = 0.01f;
     for (size_t i = 0; i + 1 < run.points.size(); ++i) {
         const CInt3 a = run.points[i], b = run.points[i + 1];
+        if (run.kind == ConduitKind::Tube) { // a size x size box centred on the path, no chevrons
+            if (a.x == b.x && a.z == b.z) {
+                const int y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y);
+                const Vector3 l{ (a.x - run.size / 2) * kSlotM - kPad, y0 * kSlotM + kPad, (a.z - run.size / 2) * kSlotM - kPad };
+                const Vector3 h{ (a.x + run.size / 2) * kSlotM + kPad, (y1 + 1) * kSlotM + kPad, (a.z + run.size / 2) * kSlotM + kPad };
+                Box(l, h, fill, edge, cross);
+            } else {
+                const int axis = a.x != b.x ? 0 : 2, across = axis == 0 ? 2 : 0;
+                CInt3 lo = a, hi = a;
+                Set(lo, axis, std::min(Get(a, axis), Get(b, axis)));
+                Set(hi, axis, std::max(Get(a, axis), Get(b, axis)) + 1);
+                Set(lo, across, Get(a, across) - run.size / 2);
+                Set(hi, across, Get(a, across) + run.size / 2);
+                lo.y = a.y - run.size / 2;
+                hi.y = a.y + run.size / 2;
+                const Vector3 l{ lo.x * kSlotM - kPad, lo.y * kSlotM + kPad, lo.z * kSlotM - kPad };
+                const Vector3 h{ hi.x * kSlotM + kPad, hi.y * kSlotM + kPad, hi.z * kSlotM + kPad };
+                Box(l, h, fill, edge, cross);
+            }
+            continue;
+        }
         if (a.x == b.x && a.z == b.z) { // (#3997) a lift column: kBeltWidth x kBeltWidth in x and z, from the lower end to the upper
             const int y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y);
             const Vector3 l{ (a.x - kBeltWidth / 2) * kSlotM - kPad, y0 * kSlotM + kPad, (a.z - kBeltWidth / 2) * kSlotM - kPad };
@@ -566,6 +660,31 @@ void BeltTool_Draw3D(Scene& world) {
     }
 }
 
+// Keep the hint clear of the hotbar and vitals: unchanged unless it would intersect either (both axes),
+// then 2 px above the highest x-overlapping obstacle (below the lowest such one, clamped, if no room above).
+int BeltHintY(int prefY, int fs, float lineW, Rectangle hotbar, bool showHotbar, Rectangle vitals, bool showVitals, int screenH) {
+    const float x0 = 10.0f; // the hint's left margin
+    auto xOverlaps = [&](Rectangle r) { return 10.0f < r.x + r.width && r.x < 10.0f + lineW; };
+    auto intersects = [&](Rectangle r) { return xOverlaps(r) && (float)prefY < r.y + r.height && r.y < (float)prefY + fs; };
+    const bool hotHit = showHotbar && hotbar.width > 0.0f && intersects(hotbar);
+    const bool vitHit = showVitals && vitals.width > 0.0f && intersects(vitals);
+    if (!hotHit && !vitHit) return prefY;
+    float minTop = 0.0f, maxBottom = 0.0f; bool any = false;
+    auto consider = [&](Rectangle r, bool shown) {
+        if (!shown || r.width <= 0.0f || !xOverlaps(r)) return;
+        if (!any || r.y < minTop) minTop = r.y;
+        if (!any || r.y + r.height > maxBottom) maxBottom = r.y + r.height;
+        any = true;
+    };
+    consider(hotbar, showHotbar);
+    consider(vitals, showVitals);
+    if (!any) return prefY;
+    const int above = (int)minTop - 2 - fs;
+    if (above >= 0) return above;
+    const int below = (int)maxBottom + 2;
+    return std::clamp(below, 0, std::max(0, screenH - fs));
+}
+
 void BeltTool_DrawHUD() {
     const int cx = GetScreenWidth() / 2;
     const char* item = "conveyor";
@@ -582,16 +701,35 @@ void BeltTool_DrawHUD() {
         line = TextFormat("%s  (1 %s a cell, have %d)", mode, item, inventory.count(item));
     }
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, col);
-    DrawText(drag.on ? "release RMB lay   R corner   V reverse   LMB cancel"
-             : TubeMode() ? "drag RMB lay a tube   LMB on a tube take it up   G leave"
-                     : "drag RMB lay a belt   LMB on a belt take it up   Ctrl+wheel cell conveyor   G leave",
-             10, GetScreenHeight() - 30, 20, Fade(RAYWHITE, 0.7f));
+    const char* hint = drag.on ? "release RMB lay   R corner   V reverse   LMB cancel"
+             : TubeMode() ? "drag RMB lay a tube   RMB on a tube filter   LMB on a tube take it up   G leave"
+                     : "drag RMB lay a belt   LMB on a belt take it up   Ctrl+wheel cell conveyor   G leave";
+    Rectangle hotbar{};
+    if (settings.showHotbar) { // (#575) the strip's centre at settings.hudPos[kHudHotbar] (screen fractions)
+        const int size = (int)(64 * GameUI_HudScale());
+        const float w = kHotbarSlots * size + (kHotbarSlots - 1) * (int)(6 * GameUI_HudScale());
+        hotbar = { settings.hudPos[kHudHotbar][0] * GetScreenWidth() - w * 0.5f,
+                   settings.hudPos[kHudHotbar][1] * GetScreenHeight() - size * 0.5f, w, (float)size };
+    }
+    Rectangle vitals{};
+    if (settings.showVitals) vitals = { settings.hudPos[kHudVitals][0] * GetScreenWidth(),
+                                        settings.hudPos[kHudVitals][1] * GetScreenHeight(),
+                                        260.0f * GameUI_HudScale(), 110.0f * GameUI_HudScale() };
+    DrawText(hint, 10, BeltHintY(GetScreenHeight() - 30, 20, (float)MeasureText(hint, 20), hotbar, settings.showHotbar, vitals, settings.showVitals, GetScreenHeight()), 20, Fade(RAYWHITE, 0.7f));
 }
 
 // ---------------------------------------------------------------------------------------------
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "multiblock.h"
+
+TEST(BeltHintLayout, At960x540AboveVitalsAndHotbarAndAt1920Unchanged) {
+    const Rectangle hotbar960{ 276.5f, 483.2f, 407.0f, 38.0f }, vitals960{ 10.0f, 444.0f, 156.0f, 66.0f };
+    EXPECT_EQ(BeltHintY(510, 20, 913.0f, hotbar960, true, vitals960, true, 540), 422);
+    const Rectangle hotbar1920{ 756.5f, 972.8f, 694.0f, 64.0f }, vitals1920{ 20.0f, 888.77f, 260.0f, 110.0f };
+    EXPECT_EQ(BeltHintY(1050, 20, 913.0f, hotbar1920, true, vitals1920, true, 1080), 1050);
+    EXPECT_EQ(BeltHintY(510, 20, 913.0f, hotbar960, false, vitals960, false, 540), 510);
+}
 
 TEST(BeltTool, RoutesStraightOrWithOneCorner) {
     EXPECT_TRUE(BeltTool_Route({ 0, 0, 0 }, { 0, 0, 0 }, true).empty());
@@ -771,6 +909,22 @@ TEST(BeltTool, TubeModePlacesTubeRunsAndBeltModeStillPlacesBelts) {
     BeltTool_ForgetWorld();
 }
 
+TEST(BeltTool, TubePlaceRaisesFloorDragOneSlotAboveTheFloorLayer) { // (#5387) BeltTool_Place raises a floor-layer tube by 1 slot; a belt stays at floor level
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    ConduitRun run; run.points = { { 0, 0, 56 }, { 40, 0, 56 } }; std::string why;
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, run, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 1u);
+    for (const CInt3& p : t.plot.belts[0].points) EXPECT_EQ(p.y, 1) << "a floor-dragged tube sits one slot above the floor layer";
+    buildTool.variant = 0;
+    ConduitRun belt; belt.points = { { 0, 0, 40 }, { 40, 0, 40 } };
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, belt, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 2u);
+    for (const CInt3& p : t.plot.belts[1].points) EXPECT_EQ(p.y, 0) << "a belt stays on the floor layer";
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+    BeltTool_ForgetWorld();
+}
 // (#1695) Tube mode plans a tube run for the drag ghost; belt mode still plans a belt run.
 TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
     Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
@@ -791,6 +945,22 @@ TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
     BeltTool_ForgetWorld();
 }
 
+TEST(BeltTool, TubeGhostPlansOneSlotAboveTheFloorLayer) { // (#5387) the drag ghost plans a floor-layer tube one slot up; a belt ghost stays at floor level
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    BeltTool_BenchDrag(&body, &t.plot, { 0, 0, 56 }, { 40, 0, 56 }, true);
+    EXPECT_EQ(BeltTool_Planned().kind, ConduitKind::Tube);
+    ASSERT_GE(BeltTool_Planned().points.size(), 2u);
+    for (const CInt3& p : BeltTool_Planned().points) EXPECT_EQ(p.y, 1) << "the ghost tube sits one slot above the floor layer";
+    EXPECT_TRUE(BeltTool_PlannedCheck().ok) << BeltTool_PlannedCheck().why;
+    buildTool.variant = 0;
+    BeltTool_BenchDrag(&body, &t.plot, { 0, 0, 40 }, { 40, 0, 40 }, true);
+    ASSERT_GE(BeltTool_Planned().points.size(), 2u);
+    for (const CInt3& p : BeltTool_Planned().points) EXPECT_EQ(p.y, 0) << "the ghost belt stays on the floor layer";
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+    BeltTool_ForgetWorld();
+}
 // (#1695) The HUD's mode word.
 TEST(BeltTool, ModeLabelSaysTubeOnlyInTubeMode) {
     EXPECT_EQ(std::string(BeltTool_ModeLabel(true)), "TUBE");
@@ -807,6 +977,60 @@ TEST(BeltTool, WallCellsPassThroughForBeltRuns) {
     EXPECT_TRUE(res.ok) << res.why;
     run.points = { { -8, 0, 4 }, { 40, 0, 4 } }; // straight through chest A: a machine still blocks
     EXPECT_FALSE(BeltTool_Check(t.plot, run, nullptr).ok);
+}
+
+// (#1695) A right button that hardly moved is a click (the tube filter), a real drag still lays.
+TEST(BeltTool, AClickIsNotADrag) {
+    EXPECT_TRUE(BeltTool_IsClick({ 8, 0, 4 }, { 8, 0, 4 }, 0));
+    EXPECT_TRUE(BeltTool_IsClick({ 8, 0, 4 }, { 10, 0, 2 }, 0)) << "a slot step of jitter";
+    EXPECT_FALSE(BeltTool_IsClick({ 8, 0, 4 }, { 12, 0, 4 }, 0));
+    EXPECT_FALSE(BeltTool_IsClick({ 8, 0, 4 }, { 8, 0, 4 }, 1)) << "the wheel lifted the end";
+}
+
+// (#1695) The filter request's host checks.
+TEST(TubeFilter, TheRequestIsChecked) {
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // the check knows items
+    Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 }; // a bare Plot's axes are unset; the reach points need them
+    ConduitRun tube; tube.kind = ConduitKind::Tube; tube.size = kTubeWidth; tube.material = kTubeMaterial; tube.points = { { 0, 0, 4 }, { 80, 0, 4 } };
+    ConduitRun belt; belt.material = kBeltMaterial; belt.points = { { 0, 0, 40 }, { 80, 0, 40 } };
+    const int t = plot.addRun(tube), b = plot.addBelt(belt);
+    ASSERT_GT(t, 0);
+    ASSERT_GT(b, 0);
+    const auto near = [](Vector3) { return true; };
+    const auto never = [](Vector3) { return false; };
+    NetPartRefusal why = NetPartRefusal::Count;
+    EXPECT_TRUE(TubeFilter_Check(plot, t, { "stone", "sand" }, near, nullptr, &why));
+    EXPECT_TRUE(TubeFilter_Check(plot, t, {}, near, never, &why)) << "empty: any item";
+    EXPECT_FALSE(TubeFilter_Check(plot, t + 100, {}, near, nullptr, &why));
+    EXPECT_EQ(why, NetPartRefusal::NoPart);
+    EXPECT_FALSE(TubeFilter_Check(plot, b, {}, near, nullptr, &why)) << "a belt has no filter";
+    EXPECT_EQ(why, NetPartRefusal::NoPart);
+    EXPECT_FALSE(TubeFilter_Check(plot, t, { "no_such_item" }, near, nullptr, &why));
+    EXPECT_EQ(why, NetPartRefusal::Kind);
+    EXPECT_FALSE(TubeFilter_Check(plot, t, { "stone", "stone" }, near, nullptr, &why));
+    EXPECT_FALSE(TubeFilter_Check(plot, t, std::vector<std::string>(kTubeFilterMax + 1, "stone"), near, nullptr, &why));
+    EXPECT_FALSE(TubeFilter_Check(plot, t, {}, never, nullptr, &why));
+    EXPECT_EQ(why, NetPartRefusal::Reach);
+    EXPECT_FALSE(TubeFilter_Check(plot, t, {}, near, near, &why));
+    EXPECT_EQ(why, NetPartRefusal::Claim);
+    // Claimed only at the far end, the player at the near one, outside the claim.
+    const float mid = plot.toBody({ 40 * kCellSize / 8.0f, 0.0f, 4 * kCellSize / 8.0f }).x;
+    const float nearX = plot.toBody({ 0.0f, 0.0f, 4 * kCellSize / 8.0f }).x;
+    const float farX = plot.toBody({ 80 * kCellSize / 8.0f, 0.0f, 4 * kCellSize / 8.0f }).x;
+    ASSERT_NE(nearX, farX);
+    const auto atNear = [&](Vector3 at) { return std::fabs(at.x - nearX) < std::fabs(at.x - mid); };
+    const auto atFar = [&](Vector3 at) { return std::fabs(at.x - farX) < 0.01f; };
+    EXPECT_TRUE(TubeFilter_Check(plot, t, {}, atNear, nullptr, &why));
+    why = NetPartRefusal::Count;
+    EXPECT_FALSE(TubeFilter_Check(plot, t, {}, atNear, atFar, &why));
+    EXPECT_EQ(why, NetPartRefusal::Claim);
+    int asked = 0; // only the far end in reach (the 11th point of a 10-cell run): still in reach
+    EXPECT_TRUE(TubeFilter_Check(plot, t, {}, [&](Vector3) { return ++asked == 11; }, nullptr, &why));
+    const unsigned before = plot.version;
+    EXPECT_TRUE(plot.setRunFilter(t, { "stone" }));
+    EXPECT_GT(plot.version, before) << "the factory takes the new layout";
+    EXPECT_FALSE(plot.setRunFilter(b, { "stone" }));
 }
 
 // (#1695) The tube item arms the tool even when the wheel turned belt mode off.

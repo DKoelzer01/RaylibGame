@@ -13,7 +13,7 @@ status: draft
 ---
 `Gear_Load` (src/engine/gear.cpp) reads resources/data/affixes.txt and gear_tiers.txt by default.
 
-**affixes.txt row:** `id | kinds | group | minr | weight | live | scale | t0 lo-hi | t7 lo-hi | text`. `kinds`: comma list of the classes `Gear_KindsOf` returns (weapon, ranged, armour and its slot, tool). `group` `-` = no exclusive group (a roll drops the other rows of a picked group). Ranges are raw units at item tier 0 and tier 7, interpolated by tier. `{v}` in `text` is the value. `live=0` rows are never rolled or applied; the file header lists which ids are consumed and by which hook, so a new live id also needs code. Keep durability rows last: file order breaks roll ties.
+**affixes.txt row:** `id | kinds | group | minr | weight | live | scale | t0 lo-hi | t7 lo-hi | text`. `kinds`: comma list of the classes `Gear_KindsOf` returns (weapon, ranged, armour and its slot, tool, and `focus` for wand, staff and scepter, #3675). `group` `-` = no exclusive group (a roll drops the other rows of a picked group). Ranges are raw units at item tier 0 and tier 7, interpolated by tier. `{v}` in `text` is the value. `live=0` rows are never rolled or applied; the file header lists which ids are consumed and by which hook, so a new live id also needs code. Keep durability rows last: file order breaks roll ties.
 
 **Rarity constants** (`GearTune`, src/engine/gear.h): kRarities, kCount (affixes per rarity), kFloor/kCap (roll floor and cap within the tier range), kColour, kSlotShare (armour slot scaling), kMaxOver (clamp on a read value).
 
