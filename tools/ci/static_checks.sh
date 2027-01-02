@@ -52,7 +52,7 @@
 #      them like checks 13-16. An error.
 #  23. The Linux Configure and Build commands of pr-checks.yml match ccache-warm.yml's (tools/ci/ccache_drift_check.sh,
 #      #5649): else an error (PR builds would miss the warmed ccache).
-#  24. The sanitizer split's own tests (tools/ci/sanitizer_run.tests.sh, tools/ci/sanitizer_workflow.tests.sh, #3589)
+#  24. The sanitizer split's own tests (tools/ci/sanitizer_run.tests.sh, tools/ci/sanitizer_workflow.tests.sh, tools/ci/sanitizer_split.tests.sh, #3589)
 #      and the package build-output gate test (tools/ci/package_gate.tests.sh);
 #      STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
 #  25. Every non-comment line of tools/ci/known_failures.txt points at an OPEN issue (tools/ci/known_open_issues.sh,
@@ -640,10 +640,11 @@ if [ -f tools/ci/ccache_drift_check.sh ]; then # absent in the throwaway repos o
 fi
 
 # ---- 24. (#3589) the sanitizer split's own tests ----
-if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then sr_out="ok (skipped)"; sr_rc=0; sw_out="ok (skipped)"; sw_rc=0; pg_out="ok (skipped)"; pg_rc=0; else
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then sr_out="ok (skipped)"; sr_rc=0; sw_out="ok (skipped)"; sw_rc=0; pg_out="ok (skipped)"; pg_rc=0; ss_out="ok (skipped)"; ss_rc=0; else
 sr_out=$("$BASH" tools/ci/sanitizer_run.tests.sh 2>&1); sr_rc=$?
 sw_out=$("$BASH" tools/ci/sanitizer_workflow.tests.sh 2>&1); sw_rc=$?
 pg_out=$("$BASH" tools/ci/package_gate.tests.sh 2>&1); pg_rc=$?
+ss_out=$("$BASH" tools/ci/sanitizer_split.tests.sh 2>&1); ss_rc=$?
 fi
 if [ "$sr_rc" -ne 0 ]; then
     printf '%s\n' "$sr_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/sanitizer_run.sh::sanitizer run test /'
@@ -657,7 +658,11 @@ if [ "$pg_rc" -ne 0 ]; then
     printf '%s\n' "$pg_out" | grep '^FAIL' | sed 's/^/::error file=.github\/workflows\/selfhosted.yml::package gate test /'
     errors=$((errors + 1))
 fi
-sum ""; sum "**sanitizer tests (check 24):** run: $(printf '%s\n' "$sr_out" | grep -c '^ok') ok, $(printf '%s\n' "$sr_out" | grep -c '^FAIL') failed; workflow: $(printf '%s\n' "$sw_out" | grep -c '^FAIL') failed"
+if [ "$ss_rc" -ne 0 ]; then
+    printf '%s\n' "$ss_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/sanitizer_split.sh::sanitizer split test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**sanitizer tests (check 24):** run: $(printf '%s\n' "$sr_out" | grep -c '^ok') ok, $(printf '%s\n' "$sr_out" | grep -c '^FAIL') failed; workflow: $(printf '%s\n' "$sw_out" | grep -c '^FAIL') failed; split: $(printf '%s\n' "$ss_out" | grep -c '^ok') ok, $(printf '%s\n' "$ss_out" | grep -c '^FAIL') failed"
 
 # ---- 25. (#4793) known failures point at open issues ----
 # A closed issue is an error only when this diff touches known_failures.txt; without a base it is a warning.
