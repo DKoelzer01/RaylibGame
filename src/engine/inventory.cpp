@@ -1549,10 +1549,19 @@ TEST_F(InventoryTest, StampInstanceDataGivesAPlainCopyAJournaledRecord) {
     EXPECT_EQ(inv.instanceLog[1].data, "t=123");
     EXPECT_EQ(inv.instanceLog[1].newData, "t=456");
     inv.add("stone", 3);
-    const int stack = inv.findInstance("stone", "");
+    // (#3695, board 19287) a t/p wait is not identity: the 3 plain units top up the stamped
+    // single unit in place (no separate plain cell), and the stack keeps its wait.
+    EXPECT_EQ(inv.grid()[a].centi, 400);
+    EXPECT_EQ(inv.grid()[a].data, "t=456");
+    EXPECT_EQ(inv.count("stone"), 4);
+    EXPECT_EQ(inv.instanceLog.size(), 2u) << "topping up a wait-only stack is plain: no journal entry";
+    // A multi-unit plain stack still has no single copy to stamp (checked on a fresh inventory).
+    Inventory plain;
+    plain.add("stone", 3);
+    const int stack = plain.findInstance("stone", "");
     ASSERT_GE(stack, 0);
-    EXPECT_EQ(inv.grid()[stack].centi, 300);
-    EXPECT_FALSE(inv.stampInstanceData(stack, "t=9")) << "a multi-unit plain stack has no single copy to stamp";
+    EXPECT_EQ(plain.grid()[stack].centi, 300);
+    EXPECT_FALSE(plain.stampInstanceData(stack, "t=9")) << "a multi-unit plain stack has no single copy to stamp";
     EXPECT_FALSE(inv.stampInstanceData(-1, "t=1"));
     EXPECT_FALSE(inv.stampInstanceData(a, ""));
 }
