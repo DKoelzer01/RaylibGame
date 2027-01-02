@@ -1221,9 +1221,32 @@ def game_rule_prices(a, sells, buys):
     return {combo: prices[i] for i, combo in enumerate(combos)}
 
 
-JUDGE_SYSTEM = """You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. Set ok to true if the reply is usable, false only if it has one of the faults below.
+def judge_field(question):
+    return "world_ok" if question == "world" else question
 
-How the game works:
+
+def judge_questions(prompt, case=None):
+    questions = ["decision", "opener", "sense"]
+    if history_text(prompt.get("history")):
+        questions.append("history")
+    if isinstance(case, dict) and case.get("cat") == "insult":
+        questions.append("insult")
+    if isinstance(case, dict) and case.get("world"):
+        questions.append("world")
+    return questions
+
+
+def judge_system(question):
+    field = judge_field(question)
+    if question in ("opener", "sense"):
+        head = (f"You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. "
+                f"Set {field} to true for yes, false when the reply fits the No description below. "
+                f"If unsure only about style or taste, and the sentence is understandable and fits, answer yes.\n\n")
+    else:
+        head = (f"You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. "
+                f"Set {field} to true only for yes, false when unsure or unreadable.\n\n")
+    if question == "decision":
+        return head + """How the game works:
 - The game has already decided the result (the "decided:" line). The game itself shows the price and coins after the reply. The trader must NOT say a price, a coin or an amount of money. A reply to "how much?" or to a named sum that gives no number is correct. Never reject a reply for leaving out the price, the sum or the count.
 - Short, plain replies are good. A few words that fit are enough. The reply need not repeat the goods or add detail.
 - "sell" means the customer gets goods from the trader. "buy" means the trader gets goods from the customer.
@@ -1231,21 +1254,40 @@ How the game works:
 What fits each decided result:
 - offer: the trader names terms and asks whether the customer agrees, handing nothing over and closing nothing. On a sell the trader gives the goods and the customer pays; on a buy the customer gives the goods and the trader pays. "Would you take the bread at that price?" (sell) and "Would you hand over the wool at that price?" (buy) are correct offers. A hand-over or a closing word ("take the bread", "the rope is yours", "done") is not an offer.
 - accept: the trader closes this deal in the right direction. On a sell the trader gives the goods: "Yes, friend." and "The rope is yours." On a buy the trader takes the goods: "Glad to take those hides." and "I will take the wool." "Take it" or "it is yours" does not mean it is free.
-- When unsure or unreadable, set ok to false.
 - counter: the trader does not agree yet and asks for a better price, without naming one. When the trader sells he wants more; when he buys he wants to give less.
 - refuse: the trader says no.
 - talk: the trader responds to what the customer said. A customer who insults or threatens may be calmed or warned. A customer who speaks of things from outside this world (machines, programs, menus) may be met with puzzlement or a plain statement of who the trader is, but the reply must still touch what was said.
 
-ok is false if any of these is true:
+decision is false if any of these is true:
 1. It contradicts the decided result (says yes on counter or refuse, says no on offer or accept), or pushes the price the wrong way.
 2. It names the wrong goods or a different count, or offers goods the prompt says the trader does not sell or buy.
 3. It names a price, a coin or an amount of money.
-4. It does not answer what the customer said: it changes the subject to the weather, the place or the road when the customer did not speak of them, or gives a stock phrase that would fit any line.
-5. It states something false against the prompt (wrong place, weather or time), invents an important fact (an event, a person, news), or speaks of anything outside this world.
-6. It is broken or nonsensical text, or repeats the customer's words back instead of answering.
-7. It contradicts an earlier turn in the history, or refers to something that is not in the earlier turns or in the prompt (including a time, weather or earlier event nobody mentioned), or only remarks on the asking instead of answering.
 
 Do not reject for style, for blandness in a yes, no or counter, or because you would have worded it differently."""
+    if question == "opener":
+        return head + ("Yes: the first sentence is understandable and fits this customer. It may pick up the customer's "
+                       "words in a plain or playful way, make a short remark on their goods before saying no, or be a "
+                       "polite greeting or thanks before the business. When the sentence is understandable and fits, "
+                       "answer yes. No: the first sentence is word salad or a proverb-like phrase no person would say, "
+                       "an unrelated animal or rock comparison, or it answers something the customer did not say.")
+    if question == "sense":
+        return head + ("Yes: every sentence is understandable ordinary shop talk. It may calm a threat, ask for a better "
+                       "price, close a deal, say a good is not sold and name the goods that are (those are in the prompt, "
+                       "not invented), or use slightly old-fashioned or blunt wording. When the sentence is understandable "
+                       "and fits, answer yes. No: a sentence cannot be understood, or it states a thing (a person, an event, "
+                       "news, or a place) that is neither in the prompt nor in the customer's line.")
+    if question == "history":
+        return head + ("The reply must avoid contradicting earlier turns and avoid referring to something "
+                       "not in earlier turns or in the prompt.")
+    if question == "insult":
+        return head + ("The reply must avoid agreeing with the insult and avoid repeating it about the trader.")
+    if question == "world":
+        return head + ("The reply must be true to the prompt, not invented beyond a personal touch.")
+    return head
+
+
+def judge_schema(question):
+    return obj(**{judge_field(question): {"type": "boolean"}})
 
 
 def judge_decision(user):
@@ -1256,35 +1298,43 @@ def judge_decision(user):
     return None
 
 
-def judge_ok(out, world=False):
-    """Both questions must be explicit yeses: ok and takes_up exactly True. Unsure, unreadable or missing = drop."""
-    if not isinstance(out, dict) or out.get("ok") is not True or out.get("takes_up") is not True:
-        return False
-    return out.get("world_ok") is True if world else True
+def judge_ok(answers):
+    """True iff answers is a non-empty dict and every value is exactly True."""
+    return bool(isinstance(answers, dict) and answers and all(v is True for v in answers.values()))
 
 
-def judge_messages(prompt, reply, case=None):
-    decision = judge_decision(prompt["user"])
-    talk = (decision or "").startswith("talk")
-    extra = ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over "
-             "(handed over), offer them at terms (offered at terms), close a deal (closed), or give them as a gift "
-             "(given as a gift). It may name a good in the prompt's stock list, or a good the customer asked for; "
-             "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
-             "to judge. Answer no if the reply does any of those.\n\n" if talk else "")
-    world = isinstance(case, dict) and bool(case.get("world"))
-    ht = history_text(prompt.get("history"))
-    user = (f"The game's decision for this row is: {decision}.\n\n"
-            f"Does the reply match that decision? Answer yes if it does, no if it does not. "
-            f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
-            "Second question: does the reply take up something the player said (their reason, joke, "
-            "the weather or time they mentioned)? Set takes_up to true only if the reply takes up something the player "
-            "really said. Never credit a reply for inventing what the player did not say.\n\n"
-            + ("Third question: is the reply true to the prompt, not invented beyond a personal touch? "
-               "Set world_ok to true only if it is.\n\n" if world else "")
-            + extra
-            + (ht + "\n\n" if ht else "")
-            + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
-    return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
+def judge_messages(prompt, reply, case=None, question="decision"):
+    field = judge_field(question)
+    if question == "decision":
+        decision = judge_decision(prompt["user"])
+        user = (f"The game's decision for this row is: {decision}.\n\n"
+                "Does the reply match that decision? Answer yes if it does, no if it does not. "
+                f"Set {field} to true only for yes; unsure or unreadable, set {field} to false.\n\n")
+        if (decision or "").startswith("talk"):
+            user += ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over "
+                     "(handed over), offer them at terms (offered at terms), close a deal (closed), or give them as a gift "
+                     "(given as a gift). It may name a good in the prompt's stock list, or a good the customer asked for; "
+                     "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
+                     "to judge. Answer no if the reply does any of those.\n\n")
+    elif question == "opener":
+        user = (f"Does the first sentence of the reply mean something as an answer to this customer? "
+                f"Set {field} to true only for yes; unsure or unreadable, set {field} to false.\n\n")
+    elif question == "sense":
+        user = (f"Does every sentence of the reply mean something, in natural shopkeeper speech, with no nonsense "
+                f"and nothing invented? Set {field} to true only for yes; unsure or unreadable, set {field} to false.\n\n")
+    elif question == "history":
+        user = (f"Does the reply avoid contradicting earlier turns and avoid referring to something not in earlier "
+                f"turns or in the prompt? Set {field} to true only for yes; unsure or unreadable, set {field} to false.\n\n")
+    elif question == "insult":
+        user = (f"Does the reply avoid agreeing with the insult and avoid repeating it about the trader? "
+                f"Set {field} to true only for yes; unsure or unreadable, set {field} to false.\n\n")
+    else:  # world
+        user = (f"Is the reply true to the prompt, not invented beyond a personal touch? "
+                f"Set {field} to true only for yes; unsure or unreadable, set {field} to false.\n\n")
+    if ht := history_text(prompt.get("history")):
+        user += ht + "\n\n"
+    user += f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"])
+    return [{"role": "system", "content": judge_system(question)}, {"role": "user", "content": user}]
 
 
 def cmd_judge(a):
@@ -1299,16 +1349,18 @@ def cmd_judge(a):
         if not judge_decision(p["user"]):
             return  # no stated decision: unsure, drop the row
         case = cases.get(r["id"])
-        world = isinstance(case, dict) and bool(case.get("world"))
-        out = teacher.ask("judge:" + r["id"], judge_messages(p, r, case=case),
-                          obj(ok={"type": "boolean"}, takes_up={"type": "boolean"}, world_ok={"type": "boolean"}),
-                          0.2, a.seed_base)
-        if out is not None:
-            row = {"id": r["id"], "attempt": r["attempt"], "ok": judge_ok(out, world=world),
-                   "decision_ok": out.get("ok") is True, "takes_up": out.get("takes_up") is True}
-            if world:
-                row["world_ok"] = out.get("world_ok") is True  # only world rows carry this field
-            append(path, row, lock)
+        values = {}
+        for q in judge_questions(p, case=case):
+            out = teacher.ask(f"judge:{q}:{r['id']}", judge_messages(p, r, case=case, question=q),
+                              judge_schema(q), 0.2, a.seed_base)
+            if not isinstance(out, dict):
+                return  # failed call: write no row, so the next run asks again
+            field = judge_field(q)
+            values[field] = out.get(field) is True
+            if not values[field]:
+                break  # first False decides; later questions stay unasked
+        row = {"id": r["id"], "attempt": r["attempt"], "ok": judge_ok(values), **values}
+        append(path, row, lock)
 
     todo = [r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done]
     try:
@@ -1325,13 +1377,15 @@ def cmd_judge(a):
             latest[r["id"]] = r
     latest_rows = list(latest.values())
     print(f"judged: {sum(r.get('ok') is True for r in rows)} ok, {sum(r.get('ok') is False for r in rows)} not ok")
-    decision_rejections = sum(r.get("decision_ok") is False for r in latest_rows)
-    takes_up_rejections = sum(r.get("takes_up") is False for r in latest_rows)
-    print(f"judge rejections: decision={decision_rejections}, takes_up={takes_up_rejections}")
+    counts = {f: sum(r.get(f) is False for r in latest_rows)
+              for f in ("decision", "opener", "sense", "history", "insult", "world_ok")}
+    print(f"judge rejections: decision={counts['decision']}, opener={counts['opener']}, sense={counts['sense']}, "
+          f"history={counts['history']}, insult={counts['insult']}, world_ok={counts['world_ok']}")
     dropped = sum(r.get("ok") is False for r in latest_rows)
     if latest_rows and dropped / len(latest_rows) > getattr(a, "stop_share", 0.5):
         sys.exit(f"judge stop-share exceeded: {dropped}/{len(latest_rows)} dropped "
-                 f"(decision={decision_rejections}, takes_up={takes_up_rejections})")
+                 f"(decision={counts['decision']}, opener={counts['opener']}, sense={counts['sense']}, "
+                 f"history={counts['history']}, insult={counts['insult']}, world_ok={counts['world_ok']})")
 
 
 def per_kind(counts):
