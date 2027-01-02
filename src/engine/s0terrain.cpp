@@ -100,7 +100,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         const Vector3 p = Vector3Scale(d, R + alt);
         const float delta = dug ? deltas->sample(p) : 0.0f;
         if (delta == 0.0f && alt <= top) return true;
-        if (delta == 0.0f) return field.densityOnMesh(p, R + alt, false) >= ISO_LEVEL; // unedited: the mesh's surface, caves off
+        if (delta == 0.0f) return field.densityOnMesh(p, R + alt, true) >= ISO_LEVEL; // unedited, over the top only: the mesh's surface, caves on (rubble aprons stay solid)
         float base = mesh ? field.densityOnMesh(p, R + alt, alt > top)
                    : alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
         // Fill-under-top, non-mesh only: air under the top (an alcove) is filled on the generated pass, but on the
@@ -939,7 +939,7 @@ TEST(S0Terrain, RingColumnsBesideADigReadTheTrueTop) {
         const PlanetField f(seed, 16000.0f, false);
         const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
         auto rockAt = [&](Vector3 d, float elev, float h) {
-            return f.densityNoCaves(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, elev, nullptr) >= ISO_LEVEL;
+            return f.densityOnMesh(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, false) >= ISO_LEVEL;
         };
         std::vector<std::pair<int, int>> spots;
         for (int j = 0; j < 1500 && spots.size() < 200; ++j)
@@ -971,7 +971,7 @@ TEST(S0Terrain, RingColumnsBesideADigReadTheTrueTop) {
                     ++capped;
                     float trueTop = re + 3.0f;
                     auto solidAt = [&](float alt) {
-                        return f.densityNoCaves(Vector3Scale(rd, f.radius + alt), f.radius + alt, re, nullptr) >= ISO_LEVEL;
+                        return f.densityOnMesh(Vector3Scale(rd, f.radius + alt), f.radius + alt, false) >= ISO_LEVEL;
                     };
                     while (trueTop < re + 48.0f && solidAt(trueTop + 0.25f)) trueTop += 0.25f;
                     const float readTop = t.floorM + (float)((double)t.naturalUm[(size_t)dj * 4 + di] * 1e-6);
@@ -1227,5 +1227,39 @@ TEST(S0Terrain, UneditedBankBedMatchesTheMeshGround) {
     printf("7013: bank columns %d, over 0.5 m from the mesh ground %d\n", counted, bad);
     EXPECT_GE(counted, 200);
     EXPECT_LE(bad * 100, counted); // at most 1 percent
+}
+
+TEST(S0Terrain, RubbleApronLayerStaysSolidInTheTable) {
+    const PlanetField f(1234u, 16000.0f, false);
+    const float la = -37.3666f * DEG2RAD, lo = -5.9978f * DEG2RAD;
+    const Vector3 d = { det::Cosf(la) * det::Cosf(lo), det::Sinf(la), det::Cosf(la) * det::Sinf(lo) };
+    s0terrain::Table t;
+    std::string why;
+    ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, s0terrain::Centred(d, 48, 48), t, &why)) << why;
+    auto onMesh = [&](Vector3 dir, float alt, bool caves) {
+        return f.densityOnMesh(Vector3Scale(dir, f.radius + alt), f.radius + alt, caves) >= ISO_LEVEL;
+    };
+    int found = 0, open = 0;
+    for (int j = 0; j < t.ny; ++j)
+        for (int i = 0; i < t.nx; ++i) {
+            const size_t q = (size_t)j * t.nx + i;
+            const int ground = (int)(t.bedUm[q] / 1000000);
+            const float top = t.floorM + (float)((double)t.naturalUm[q] * 1e-6);
+            const Vector3 dir = t.columnDir(i, j, f.radius);
+            for (int k = ground + 1; k < t.nz; ++k) {
+                const float centre = t.floorM + (float)k + 0.5f;
+                if (centre <= top || centre >= top + 16.0f) continue;
+                if (!onMesh(dir, centre, true) || onMesh(dir, centre, false)) continue; // solid only because of rubble
+                bool cavesOffOpen = true;
+                for (const float h : { (float)k, (float)k - 0.25f, (float)k + 0.25f, (float)k + 0.75f, (float)k + 1.0f, (float)k + 1.5f })
+                    if (onMesh(dir, t.floorM + h, false)) cavesOffOpen = false;
+                if (!cavesOffOpen) continue; // caves-off RoofLayer probes must all be open, so the base leaves it open
+                ++found;
+                if (!t.rock.solid(i, j, k)) ++open;
+            }
+        }
+    printf("7013: rubble-only roof layers %d, open in the table %d\n", found, open);
+    EXPECT_GT(found, 0) << "no rubble-only roof layer near lat -37.3666 lon -5.9978";
+    EXPECT_EQ(open, 0) << open << " rubble-only roof layers open in the table";
 }
 #endif
