@@ -1170,11 +1170,10 @@ std::vector<std::string> OrbitInfoLines(const std::vector<std::string>& parts, f
     return lines;
 }
 
-// pure: a single line stays at prefY (staging rule). For 2+ lines, lift the block 2 px above the highest
-// intersecting obstacle, then re-check both the hotbar and the vitals at the new y, repeating until clear; drop
-// 2 px below the lowest intersecting obstacle only when lifting would take the block off the top of the screen.
+// pure: lift the block 2 px above the highest intersecting obstacle, then re-check both the hotbar and the vitals
+// at the new y, repeating until clear; drop 2 px below the lowest intersecting obstacle only when lifting would
+// take the block off the top of the screen. Applies to one line as well as 2+.
 int OrbitInfoTop(int prefY, int lineCount, int step, int fs, float lineW, Rectangle hotbar, bool showHotbar, Rectangle vitals, bool showVitals, int screenH) {
-    if (lineCount <= 1) return prefY;
     const int blockHeight = (lineCount - 1) * step + fs;
     const float blockX = 20.0f; // the draw loop's left margin
     int y = prefY;
@@ -1779,14 +1778,14 @@ TEST(OrbitInfoWrap, PlannedBurnAndTOFWrapAt960) {
     EXPECT_EQ(OrbitInfoLines({"MAP (M)   Earth   warp 1x (, .)   20 C", "PgUp/PgDn: plan a burn"}, 1880.0f, measure).size(), 1u);
 }
 
-TEST(OrbitInfoY, SingleLineLiftedAt960AndUnchangedAt1920) {
+TEST(OrbitInfoY, SingleLineClearsHotbarAndVitalsAt960And1920) {
     const Rectangle hotbar960{276.5f, 483.2f, 407.0f, 38.0f};
     const Rectangle vitals960{10.0f, 444.0f, 156.0f, 66.0f};
-    EXPECT_EQ(OrbitInfoTop(470, 1, 22, 20, 920.0f, hotbar960, true, vitals960, true, 540), 470);
+    EXPECT_EQ(OrbitInfoTop(470, 1, 22, 20, 920.0f, hotbar960, true, vitals960, true, 540), 422);
     EXPECT_EQ(OrbitInfoTop(448, 2, 22, 20, 920.0f, hotbar960, true, vitals960, true, 540), 400);
     const Rectangle hotbar1920{756.5f, 972.8f, 694.0f, 64.0f};
     const Rectangle vitals1920{20.0f, 888.77f, 260.0f, 110.0f};
-    EXPECT_EQ(OrbitInfoTop(1010, 1, 22, 20, 976.0f, hotbar1920, true, vitals1920, true, 1080), 1010);
+    EXPECT_EQ(OrbitInfoTop(1010, 1, 22, 20, 976.0f, hotbar1920, true, vitals1920, true, 1080), 866);
     EXPECT_EQ(OrbitInfoTop(1010, 2, 22, 20, 976.0f, hotbar1920, true, vitals1920, true, 1080), 844);
     EXPECT_EQ(OrbitInfoTop(470, 1, 22, 20, 920.0f, hotbar960, false, vitals960, false, 540), 470);
 }
