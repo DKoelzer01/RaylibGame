@@ -251,13 +251,13 @@ def main():
             if a not in rv.lakepins or rv.lake[q] or L[q] < 100:
                 continue
             lv = lake_of(a)
-            if lv is None or not 40 <= size[lv]:
+            if lv is None or size[lv] < 4:
                 continue
-            score = (nodes[a]['area'], size[lv])
+            score = (nodes[a]['area'] >= 3000, size[lv], nodes[a]['area'])
             if best is None or score > best[0]:
                 best = (score, q, lv)
         cx, cy = paths[best[1]][-1]
-        print('SITE lake seed %s: %.0f %.0f, river %.0f km2, lake %d nodes of 25 m, level %.2f' % (seed, cx, cy, best[0][0] / 1000, best[0][1], best[2]))
+        print('SITE lake seed %s: %.0f %.0f, river %.0f km2, lake %d nodes of 25 m, level %.2f' % (seed, cx, cy, best[0][2] / 1000, best[0][1], best[2]))
 
     half_window = 500
     x0, y0 = cx - half_window, cy - half_window
